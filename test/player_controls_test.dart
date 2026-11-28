@@ -1,6 +1,8 @@
 import "dart:async";
 import "dart:ui" show SemanticsAction;
 
+import "package:bobomusic/components/search_field.dart";
+
 import "package:bobomusic/constants/theme_color.dart";
 import "package:bobomusic/modules/player/player_card/vinyl_record.dart";
 import "package:bobomusic/components/pressable.dart";
@@ -43,6 +45,99 @@ class TestPlayer extends PlayerModel {
 }
 
 void main() {
+  testWidgets("播放模式面板明确显示选项与当前模式，不再盲切", (tester) async {
+    final player = ModeTestPlayer();
+    await tester.pumpWidget(ChangeNotifierProvider<PlayerModel>.value(
+      value: player,
+      child: const MaterialApp(home: Scaffold(body: ModeButton())),
+    ));
+    await tester.tap(find.byTooltip("列表循环"));
+    await tester.pumpAndSettle();
+    expect(player.selected, PlayerMode.listLoop);
+    expect(find.text("播放模式"), findsOneWidget);
+    for (final mode in PlayerMode.values) {
+      expect(find.text(mode.name), findsOneWidget);
+    }
+    expect(find.text("正在使用"), findsOneWidget);
+    await tester.tap(find.text("顺序播放"));
+    await tester.pumpAndSettle();
+    expect(player.selected, PlayerMode.listOrder);
+    expect(find.text("播放模式"), findsNothing);
+  });
+
+  testWidgets("定时徽标显示剩余时间、等本首结束和取消状态", (tester) async {
+    final player = TimerTestPlayer();
+    await tester.pumpWidget(ChangeNotifierProvider<PlayerModel>.value(
+      value: player,
+      child:
+          MaterialApp(home: Scaffold(body: SleepTimerBadge(onPressed: () {}))),
+    ));
+    expect(find.textContaining("定时中"), findsNothing);
+    player.end = DateTime.now().add(const Duration(minutes: 15));
+    player.refresh();
+    await tester.pump();
+    expect(find.textContaining("分钟后暂停"), findsOneWidget);
+    player.end = null;
+    player.waiting = true;
+    player.refresh();
+    await tester.pump();
+    expect(find.text("定时中 · 本首结束后暂停"), findsOneWidget);
+    player.waiting = false;
+    player.refresh();
+    await tester.pump();
+    expect(find.textContaining("定时中"), findsNothing);
+  });
+
+  testWidgets("从搜索页展开播放器也覆盖四边，不留下搜索内容或底部空带", (tester) async {
+    final player = LayoutPlayer(playing: false);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.padding = const FakeViewPadding(top: 28, bottom: 24);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
+    final input = TextEditingController();
+    final focus = FocusNode();
+    addTearDown(input.dispose);
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(ChangeNotifierProvider<PlayerModel>.value(
+      value: player,
+      child: MaterialApp(
+          home: Builder(
+              builder: (context) => Scaffold(
+                    body: TextButton(
+                        onPressed: () =>
+                            Navigator.of(context).push(MaterialPageRoute(
+                              builder: (_) => SearchOverlayScaffold(
+                                keywordController: input,
+                                focusNode: focus,
+                                hintText: "搜索",
+                                onSearch: () {},
+                                onInput: (_) {},
+                                onClose: () {},
+                                body: const ColoredBox(
+                                    color: Colors.pink,
+                                    child: Center(child: Text("搜索结果"))),
+                                floatingActionButton:
+                                    const PlayerView(cancelMargin: true),
+                              ),
+                            )),
+                        child: const Text("打开搜索")),
+                  ))),
+    ));
+    await tester.tap(find.text("打开搜索"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(player.track.name));
+    await tester.pumpAndSettle();
+    final card = find.byType(PlayerCard);
+    final window =
+        find.ancestor(of: card, matching: find.byType(Positioned)).first;
+    expect(tester.getRect(window), const Rect.fromLTRB(0, 0, 390, 844));
+    expect(ModalRoute.of(tester.element(card))!.opaque, isTrue);
+    expect(find.text("搜索结果").hitTestable(), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   test("打开视频时按客户端结果决定是否使用网页", () async {
     for (final outcome in ["opened", "declined", "exception"]) {
       final urls = <Uri>[];
@@ -130,8 +225,9 @@ void main() {
       expect(find.text(source), findsOneWidget);
       expect(find.textContaining("登录哔哩哔哩账号"),
           needsAccountNote ? findsOneWidget : findsNothing);
-      if (source == "本地文件")
+      if (source == "本地文件") {
         expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+      }
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
     }
@@ -484,12 +580,26 @@ void main() {
         .transitionController!
         .value;
     final expected =
-        Rect.lerp(bar, const Rect.fromLTRB(8, 5, 312, 582), progress)!;
+        Rect.lerp(bar, const Rect.fromLTRB(0, 0, 320, 590), progress)!;
     expect((opening.topLeft - expected.topLeft).distance, lessThan(.01));
     expect(
         (opening.bottomRight - expected.bottomRight).distance, lessThan(.01));
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.byType(PlayerCard), findsOneWidget);
+    expect(tester.getRect(window), const Rect.fromLTRB(0, 0, 320, 590));
+    final cardContext = tester.element(find.byType(PlayerCard));
+    expect(ModalRoute.of(cardContext)!.opaque, isTrue);
+    final clip = find
+        .ancestor(of: find.byType(PlayerCard), matching: find.byType(ClipRRect))
+        .first;
+    expect(tester.widget<ClipRRect>(clip).borderRadius, BorderRadius.zero);
+    expect(find.byType(VinylRecordWidget), findsOneWidget);
+    await tester.tap(find.byTooltip("切换方形封面"));
+    await tester.pump();
+    expect(find.byType(VinylRecordWidget), findsNothing);
+    await tester.tap(find.byTooltip("切换黑胶封面"));
+    await tester.pump();
+    expect(find.byType(VinylRecordWidget), findsOneWidget);
     expect(find.byType(LyricsScroller), findsNothing);
     final cover = find.bySemanticsLabel("查看歌词");
     expect(tester.getTopLeft(cover).dy, greaterThanOrEqualTo(28));
@@ -776,4 +886,25 @@ class LayoutPlayer extends TestPlayer {
     origin: OriginType.bili,
     lyric: "",
   );
+}
+
+class ModeTestPlayer extends PlayerModel {
+  PlayerMode selected = PlayerMode.listLoop;
+  @override
+  PlayerMode get playerMode => selected;
+  @override
+  void togglePlayerMode({PlayerMode? mode}) {
+    selected = mode!;
+    notifyListeners();
+  }
+}
+
+class TimerTestPlayer extends PlayerModel {
+  DateTime? end;
+  bool waiting = false;
+  @override
+  DateTime? get sleepDeadline => end;
+  @override
+  bool get waitingForTrackEnd => waiting;
+  void refresh() => notifyListeners();
 }

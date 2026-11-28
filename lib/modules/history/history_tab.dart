@@ -197,7 +197,7 @@ class HistoryTabState extends State<HistoryTab> {
                                     : colors.surfaceContainer,
                                 onTap: _selecting
                                     ? toggle
-                                    : () => player.play(music: music),
+                                    : () => player.playHistory(music),
                                 onLongPress: _selecting
                                     ? toggle
                                     : () => _enterSelect(entry),

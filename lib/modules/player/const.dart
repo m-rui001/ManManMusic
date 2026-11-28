@@ -55,8 +55,9 @@ int queueEntryIndex(List<MusicItem> queue, MusicItem? current) {
   final exact = queue.indexWhere((entry) => identical(entry, current));
   if (exact >= 0) return exact;
   return queue.indexWhere((entry) {
-    if (entry.orderName != current.orderName || entry.origin != current.origin)
+    if (entry.orderName != current.orderName || entry.origin != current.origin) {
       return false;
+    }
     if (current.playId.isNotEmpty) return entry.playId == current.playId;
     if (current.id.isNotEmpty) return entry.id == current.id;
     return current.localPath.isNotEmpty && entry.localPath == current.localPath;

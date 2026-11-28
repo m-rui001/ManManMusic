@@ -79,6 +79,13 @@ class AudioPlayerHandler extends BaseAudioHandler {
     _updatePosition();
   }
 
+  Future<void> playHistory(MusicItem music) async {
+    if (_blocked) return;
+    await player.playHistory(music);
+    _updateMediaItem();
+    _updatePosition();
+  }
+
   @override
   Future<void> pause() async {
     if (_blocked) return;
@@ -134,7 +141,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
       ),
       MediaControl(
         action: MediaAction.playPause,
-        androidIcon: player.audio.playing ? "drawable/pause_circle" : "drawable/play_circle",
+        androidIcon: player.audio.playing
+            ? "drawable/pause_circle"
+            : "drawable/play_circle",
         label: "暂停/播放",
       ),
       const MediaControl(
@@ -145,11 +154,12 @@ class AudioPlayerHandler extends BaseAudioHandler {
     ];
 
     final processingState = {
-      ProcessingState.loading: AudioProcessingState.loading,
-      ProcessingState.buffering: AudioProcessingState.buffering,
-      ProcessingState.ready: AudioProcessingState.ready,
-      ProcessingState.completed: AudioProcessingState.completed,
-    }[player.audio.processingState] ?? AudioProcessingState.ready;
+          ProcessingState.loading: AudioProcessingState.loading,
+          ProcessingState.buffering: AudioProcessingState.buffering,
+          ProcessingState.ready: AudioProcessingState.ready,
+          ProcessingState.completed: AudioProcessingState.completed,
+        }[player.audio.processingState] ??
+        AudioProcessingState.ready;
 
     playbackState.add(playbackState.value.copyWith(
       controls: controls,

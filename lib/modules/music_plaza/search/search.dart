@@ -125,8 +125,9 @@ class SearchViewState extends State<SearchView> {
             collection: tracks.length > 1 ? tracks : null,
           );
     } catch (_) {
-      if (mounted && request == _playRequest)
+      if (mounted && request == _playRequest) {
         BotToast.showText(text: "音频详情加载失败");
+      }
     }
   }
 

@@ -1,19 +1,22 @@
+import "dart:async";
 import "dart:math";
+
+import "package:bobomusic/modules/player/player_card/vinyl_matcher.dart";
 import "package:flutter/material.dart";
 
+/// Real GZ record texture, with the current cover as its circular center label.
 class VinylRecordWidget extends StatefulWidget {
   final ImageInfo? imageInfo;
   final ImageProvider? imageProvider;
   final String errorCoverUrl;
   final bool isPlaying;
 
-  const VinylRecordWidget({
-    super.key,
-    required this.imageInfo,
-    required this.imageProvider,
-    required this.errorCoverUrl,
-    required this.isPlaying,
-  });
+  const VinylRecordWidget(
+      {super.key,
+      required this.imageInfo,
+      required this.imageProvider,
+      required this.errorCoverUrl,
+      required this.isPlaying});
 
   @override
   VinylRecordWidgetState createState() => VinylRecordWidgetState();
@@ -21,10 +24,16 @@ class VinylRecordWidget extends StatefulWidget {
 
 class VinylRecordWidgetState extends State<VinylRecordWidget>
     with SingleTickerProviderStateMixin {
-  late final _rotation = AnimationController(
-    duration: const Duration(seconds: 30),
-    vsync: this,
-  );
+  late final _rotation =
+      AnimationController(duration: const Duration(seconds: 30), vsync: this);
+  VinylMatch _match = VinylMatcher.fallback;
+  int _request = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_matchCover());
+  }
 
   @override
   void didChangeDependencies() {
@@ -36,6 +45,25 @@ class VinylRecordWidgetState extends State<VinylRecordWidget>
   void didUpdateWidget(covariant VinylRecordWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isPlaying != widget.isPlaying) _syncRotation();
+    if (oldWidget.imageInfo?.image != widget.imageInfo?.image) {
+      unawaited(_matchCover());
+    }
+  }
+
+  Future<void> _matchCover() async {
+    final request = ++_request;
+    _match = VinylMatcher.fallback;
+    // Clone ownership: the card can dispose its image while matching is in flight.
+    final image = widget.imageInfo?.image.clone();
+    if (image == null) return;
+    try {
+      final match = await VinylMatcher.forImage(image);
+      if (mounted && request == _request) setState(() => _match = match);
+    } catch (_) {
+      // Use the bundled neutral record if artwork/quantization is unavailable.
+    } finally {
+      image.dispose();
+    }
   }
 
   void _syncRotation() {
@@ -51,172 +79,70 @@ class VinylRecordWidgetState extends State<VinylRecordWidget>
 
   @override
   void dispose() {
+    _request++;
     _rotation.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final containerSize = min(
-          min(constraints.maxWidth, constraints.maxHeight - 20),
-          440.0,
-        );
-        if (containerSize <= 0) return const SizedBox.shrink();
-        final recordSize = containerSize * 0.9;
-
-        return Stack(
-          alignment: Alignment.center,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: containerSize / 2,
-                  height: containerSize,
-                  margin: const EdgeInsets.symmetric(vertical: 10),
-                  decoration: BoxDecoration(
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color.fromARGB(255, 50, 50, 50),
-                        offset: Offset(5, 3),
-                        blurRadius: 5,
-                      ),
-                    ],
-                    borderRadius: const BorderRadius.all(Radius.circular(4)),
-                    image:
-                        widget.imageProvider != null && widget.imageInfo != null
-                            ? DecorationImage(
-                                image: widget.imageProvider!,
-                                fit: BoxFit.cover,
-                              )
-                            : DecorationImage(
-                                image: AssetImage(widget.errorCoverUrl),
-                                fit: BoxFit.cover,
-                              ),
-                  ),
-                ),
-                ClipRect(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    widthFactor: 0.5,
-                    child: RotationTransition(
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, constraints) {
+        final size = min(constraints.maxWidth, constraints.maxHeight);
+        if (size <= 0) return const SizedBox.shrink();
+        final pixels = (size * MediaQuery.devicePixelRatioOf(context))
+            .round()
+            .clamp(64, 1400);
+        final label = widget.imageProvider ?? AssetImage(widget.errorCoverUrl);
+        return Center(
+            child: SizedBox.square(
+                dimension: size,
+                child: RepaintBoundary(
+                  child: RotationTransition(
                       turns: _rotation,
-                      child: RepaintBoundary(
-                          child: CustomPaint(
-                        size: Size(recordSize, recordSize),
-                        painter: VinylRecordPainter(
-                          imageInfo: widget.imageInfo,
-                          albumCoverSize: Size(containerSize, containerSize),
-                          localImagePath: widget.errorCoverUrl,
-                        ),
-                      )),
-                    ),
-                  ),
-                )
-              ],
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class VinylRecordPainter extends CustomPainter {
-  final ImageInfo? imageInfo;
-  final Size albumCoverSize;
-  final String localImagePath;
-
-  VinylRecordPainter({
-    required this.imageInfo,
-    required this.albumCoverSize,
-    required this.localImagePath,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.width / 2;
-
-    // 绘制黑胶背景
-    final backgroundPaint = Paint()
-      ..color = Colors.black
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(center, radius, backgroundPaint);
-
-    // 创建固定随机种子
-    final random = Random(12345);
-
-    // 绘制纹路和磨损点
-    for (double r = radius * 0.2; r < radius * 0.9; r += 5) {
-      final brightness = 1.0 - (r / radius);
-      final randomColor = Color.fromRGBO(
-        (20 + (r % 30) * brightness).toInt(),
-        (20 + (r % 30) * brightness).toInt(),
-        (20 + (r % 30) * brightness).toInt(),
-        1,
-      );
-
-      // 主纹路
-      final groovePaint = Paint()
-        ..color = randomColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = (1 + (r % 3) / 3);
-      canvas.drawCircle(center, r, groovePaint);
-
-      // 添加磨损点
-      const angleStep = 2 * pi / 3; // 3个点/环
-      final baseAngle = random.nextDouble() * 2 * pi;
-      for (int i = 0; i < 8; i++) {
-        if (random.nextDouble() > 0.6) continue; // 40%概率跳过
-
-        final angle =
-            baseAngle + i * angleStep + random.nextDouble() * 0.2 - 0.1;
-        final dotRadius = r + random.nextDouble() * 4 - 2;
-        final position = Offset(
-          center.dx + dotRadius * cos(angle),
-          center.dy + dotRadius * sin(angle),
-        );
-
-        final dotPaint = Paint()
-          // ignore: deprecated_member_use
-          ..color = randomColor.withOpacity(0.8)
-          ..style = PaintingStyle.fill;
-
-        canvas.drawCircle(
-          position,
-          1.5 + random.nextDouble() * 1.5, // 1.5-3px
-          dotPaint,
-        );
-      }
-    }
-
-    // 专辑封面
-    final coverRadius = radius * 0.25;
-    final coverRect = Rect.fromCircle(center: center, radius: coverRadius);
-    final path = Path()..addOval(coverRect);
-    canvas.clipPath(path);
-
-    final ImageInfo? targetImage = imageInfo;
-
-    if (targetImage != null) {
-      final sourceSize = Size(
-        targetImage.image.width.toDouble(),
-        targetImage.image.height.toDouble(),
-      );
-      final fitted = applyBoxFit(BoxFit.cover, sourceSize, coverRect.size);
-      final sourceRect =
-          Alignment.center.inscribe(fitted.source, Offset.zero & sourceSize);
-      final destRect = Alignment.center.inscribe(fitted.destination, coverRect);
-
-      canvas.drawImageRect(targetImage.image, sourceRect, destRect, Paint());
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant VinylRecordPainter oldDelegate) {
-    return oldDelegate.imageInfo != imageInfo;
-  }
+                      child: Stack(alignment: Alignment.center, children: [
+                        // Keep texture transparency intact; color-filter offsets affect RGB only.
+                        SizedBox.square(
+                            dimension: size * .94,
+                            child: DecoratedBox(
+                              decoration: const BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(
+                                        color: Color(0x44000000),
+                                        blurRadius: 18,
+                                        offset: Offset(0, 6)),
+                                  ]),
+                              child: ColorFiltered(
+                                  colorFilter: _match.filter,
+                                  child: Image.asset(
+                                    _match.asset,
+                                    cacheWidth: pixels,
+                                    fit: BoxFit.contain,
+                                    errorBuilder: (_, __, ___) =>
+                                        const DecoratedBox(
+                                            decoration: BoxDecoration(
+                                                color: Color(0xFF202024),
+                                                shape: BoxShape.circle)),
+                                  )),
+                            )),
+                        ClipOval(
+                            child: SizedBox.square(
+                                dimension: size * .29,
+                                child: Image(
+                                  image: ResizeImage(label,
+                                      width: (pixels * .3).round()),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Image.asset(
+                                      widget.errorCoverUrl,
+                                      fit: BoxFit.cover),
+                                ))),
+                        Container(
+                            width: size * .025,
+                            height: size * .025,
+                            decoration: const BoxDecoration(
+                                color: Color(0xFF181819),
+                                shape: BoxShape.circle)),
+                      ])),
+                )));
+      });
 }

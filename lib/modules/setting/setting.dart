@@ -32,6 +32,7 @@ class SettingViewState extends State<SettingView>
   @override
   bool get wantKeepAlive => true;
 
+  final _scroll = ScrollController();
   bool _autoOnline = true;
   int _rosterCount = 0;
 
@@ -42,6 +43,12 @@ class SettingViewState extends State<SettingView>
     PartyRoster.isAutoOnline().then((v) {
       if (mounted) setState(() => _autoOnline = v);
     });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
   }
 
   Future<void> _refreshRoster() async {
@@ -58,11 +65,13 @@ class SettingViewState extends State<SettingView>
 
     return Scaffold(
         body: SafeArea(
-            bottom: true,
-            child: Container(
-                padding: const EdgeInsets.only(top: 10, left: 20, right: 20),
-                height: MediaQuery.of(context).size.height,
+            bottom: false,
+            child: Scrollbar(
+                controller: _scroll,
+                thumbVisibility: true,
                 child: SingleChildScrollView(
+                  controller: _scroll,
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 28),
                   child: Column(
                     children: [
                       SettingCard(

@@ -23,7 +23,9 @@ String clearHtmlTags(String htmlText) {
         if (code == null ||
             code <= 0 ||
             code > 0x10ffff ||
-            (code >= 0xd800 && code <= 0xdfff)) return match[0]!;
+            (code >= 0xd800 && code <= 0xdfff)) {
+          return match[0]!;
+        }
         return code == 160 ? " " : String.fromCharCode(code);
       })
       .replaceAll("】", "-")

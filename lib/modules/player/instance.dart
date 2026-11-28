@@ -40,6 +40,7 @@ class BBPlayer {
   PlaybackSourceKey? _loadedTrack;
   String sourceDescription = "";
   PlayerMode playerMode = PlayerMode.listLoop;
+  bool _stopAfterCurrent = false;
 
   /// 开始播放时的回调（用于记录历史播放）
   void Function(MusicItem music)? onPlayRecord;
@@ -82,10 +83,14 @@ class BBPlayer {
   Future<void> play({MusicItem? music, List<MusicItem>? collection}) =>
       _selectTrack(music: music, collection: collection);
 
+  Future<void> playHistory(MusicItem music) =>
+      _selectTrack(music: music, collection: [music], stopAfterCurrent: true);
+
   Future<void> _selectTrack(
       {MusicItem? music,
       List<MusicItem>? collection,
-      bool queueStep = false}) async {
+      bool queueStep = false,
+      bool stopAfterCurrent = false}) async {
     final selected =
         music ?? current ?? (playerList.isEmpty ? null : playerList.first);
     if (selected == null) return;
@@ -103,9 +108,13 @@ class BBPlayer {
       } else {
         await _play();
       }
-      if (!queueStep && (!sameEntry || collection != null))
+      if (!queueStep && (!sameEntry || collection != null)) {
         _shuffleHistory.clear();
+      }
       current = selected;
+      if (music != null || collection != null) {
+        _stopAfterCurrent = stopAfterCurrent;
+      }
       if (collection != null) {
         collectionQueue = List.unmodifiable(collection);
       } else if (music != null && !collectionQueue.contains(music)) {
@@ -131,6 +140,7 @@ class BBPlayer {
       return;
     }
     if (!isCurrent()) return;
+    _stopAfterCurrent = false;
     final changed = _loadedTrack != playbackSourceKey(music);
     if (changed) {
       await _load(music, isCurrent: isCurrent);
@@ -205,7 +215,9 @@ class BBPlayer {
     if (_advancing) return;
     _advancing = true;
     try {
-      if (PartyService.instance.isGuest || autoClose.isPlayDoneAutoClose) {
+      if (_stopAfterCurrent ||
+          PartyService.instance.isGuest ||
+          autoClose.isPlayDoneAutoClose) {
         autoClose.isPlayDoneAutoClose = false;
         await pause();
       } else {
@@ -451,6 +463,7 @@ class BBPlayer {
               ? ""
               : jsonEncode({
                   ...music.toJson(),
+                  if (_stopAfterCurrent) "stopAfterCurrent": true,
                   if (collectionQueue.isNotEmpty) "collection": collectionQueue,
                   if (collectionQueue.isNotEmpty)
                     "collectionIndex": queueEntryIndex(collectionQueue, music),
@@ -485,6 +498,7 @@ class BBPlayer {
     try {
       final data = jsonDecode(encoded) as Map<String, dynamic>;
       var saved = MusicItem.fromJson(data);
+      _stopAfterCurrent = data["stopAfterCurrent"] == true;
       final collection = data["collection"];
       final index = data["collectionIndex"];
       if (collection is List && collection.isNotEmpty) {
@@ -548,6 +562,7 @@ class AutoCloseMusic {
       } else {
         onPause();
       }
+      eventBus.fire(RefreshPlayerCard());
     });
   }
 

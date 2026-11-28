@@ -1,3 +1,4 @@
+import "package:bobomusic/components/sf_symbol.dart";
 import "dart:async";
 
 import "package:bobomusic/modules/bili_account/bili_login_gate.dart";
@@ -394,8 +395,7 @@ class PartyTabViewState extends State<PartyTabView>
       ),
       child: Column(
         children: [
-          Icon(Icons.group_add_outlined,
-              size: 34, color: colors.onSurfaceVariant),
+          SfSymbol("plus", size: 34, color: colors.onSurfaceVariant),
           const SizedBox(height: 10),
           const Text(
             "名单还是空的",

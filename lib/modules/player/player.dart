@@ -1,5 +1,6 @@
 import "dart:async";
 
+import "package:bobomusic/components/sf_symbol.dart";
 import "package:bobomusic/components/glass_pill.dart";
 import "package:bobomusic/components/pressable.dart";
 import "package:bobomusic/constants/motion.dart";
@@ -9,7 +10,8 @@ import "package:bobomusic/modules/player/artwork.dart";
 import "package:bobomusic/utils/clear_html_tags.dart";
 import "package:bobomusic/utils/copy_track_name.dart";
 import "package:bobomusic/utils/haptics.dart";
-import "package:bot_toast/bot_toast.dart";
+import "package:bobomusic/components/sheet/bottom_sheet.dart";
+import "package:bobomusic/modules/player/const.dart";
 import "package:flutter/gestures.dart";
 import "package:flutter/material.dart";
 import "package:bobomusic/modules/player/player_card/card.dart";
@@ -104,7 +106,7 @@ class _PlayerViewState extends State<PlayerView> with TickerProviderStateMixin {
     }
     _unfold?.value = (_dragDistance /
             ((_source?.top ?? 0) > _viewportHeight * .5
-                ? _source!.top - 5
+                ? _source!.top
                 : _viewportHeight))
         .clamp(0.0, 1.0);
   }
@@ -172,6 +174,7 @@ class _PlayerViewState extends State<PlayerView> with TickerProviderStateMixin {
         onPointerUp: _onMiniPointerEnd,
         onPointerCancel: _onMiniPointerCancel,
         child: GlassPill(
+          warm: true,
           key: _barKey,
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -352,7 +355,10 @@ class PlayButton extends StatelessWidget {
                 scale: Tween(begin: .62, end: 1.0).animate(animation),
                 child: FadeTransition(opacity: animation, child: child),
               ),
-              child: Icon(data, key: ValueKey(data)),
+              child: data == Icons.play_arrow_rounded
+                  ? SfSymbol("triangle.fill",
+                      key: ValueKey(data), quarterTurns: 1)
+                  : Icon(data, key: ValueKey(data)),
             );
 
         if (prominent) {
@@ -517,9 +523,25 @@ class ModeButton extends StatelessWidget {
             iconSize: size,
             tooltip: player.playerMode.name,
             onPressed: () {
-              AppHaptics.selection();
-              player.togglePlayerMode();
-              BotToast.showText(text: "${player.playerMode.name}模式");
+              openBottomSheet(
+                  context,
+                  [
+                    for (final mode in const [
+                      PlayerMode.listLoop,
+                      PlayerMode.signalLoop,
+                      PlayerMode.random,
+                      PlayerMode.listOrder,
+                    ])
+                      SheetItem(
+                        title: mode.name,
+                        subtitle: mode == player.playerMode ? "正在使用" : null,
+                        icon: mode == player.playerMode
+                            ? Icons.check_circle_rounded
+                            : mode.icon,
+                        onPressed: () => player.togglePlayerMode(mode: mode),
+                      ),
+                  ],
+                  header: const SheetHeader(title: "播放模式"));
             },
             icon: Icon(
               player.playerMode.icon,
@@ -553,6 +575,7 @@ Future<void>? showPlayerCard(
   final NavigatorState navigator = Navigator.of(context, rootNavigator: false);
   final player = Provider.of<PlayerModel>(context, listen: false);
   if (player.current == null) return null;
+  FocusManager.instance.primaryFocus?.unfocus();
   final source = sourceRect ?? _barRect(context);
   final animation = controller ??
       AnimationController(
@@ -575,7 +598,7 @@ class _PlayerCardRoute extends PageRouteBuilder<void> {
     required GlobalKey<PlayerCardState>? cardKey,
   }) : super(
           fullscreenDialog: true,
-          opaque: false,
+          opaque: true,
           pageBuilder: (_, __, ___) =>
               PlayerCard(key: cardKey, transitionController: controller),
           transitionDuration: AppMotion.unfold,
@@ -637,14 +660,9 @@ class _UnfoldTransition extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    // Cirro keeps a narrow rim around its full-screen player instead of
-    // flattening the corners against the device edge.
-    final target = Rect.fromLTRB(
-      8,
-      5,
-      size.width - 8,
-      size.height - 8,
-    );
+    // Paint to all four device edges; SafeArea is only for the controls inside.
+    // Insets and rounded end-state corners exposed the previous search route.
+    final target = Offset.zero & size;
     final from = source;
     return AnimatedBuilder(
       animation: animation,
@@ -652,7 +670,7 @@ class _UnfoldTransition extends StatelessWidget {
       builder: (context, page) {
         final t = animation.value;
         final rect = from == null ? target : Rect.lerp(from, target, t)!;
-        final radius = (from?.height ?? 62) / 2 * (1 - t) + 30 * t;
+        final radius = (from?.height ?? 62) / 2 * (1 - t);
 
         return Stack(
           fit: StackFit.expand,

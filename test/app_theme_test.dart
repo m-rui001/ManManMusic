@@ -1,4 +1,5 @@
 import "package:bobomusic/constants/app_info.dart";
+import "package:bobomusic/components/glass_pill.dart";
 import "package:bobomusic/constants/theme_color.dart";
 import "package:bobomusic/modules/music_plaza/music_plaza.dart";
 import "package:bobomusic/modules/setting/components/setting_card.dart";
@@ -40,6 +41,46 @@ void main() {
             greaterThanOrEqualTo(4.5));
       }
     }
+  });
+
+  testWidgets("深色底条有暖金层次且文字保持足够对比度", (tester) async {
+    final theme = buildAppTheme(Colors.black, Brightness.dark);
+    await tester.pumpWidget(MaterialApp(
+        theme: theme,
+        home: const Scaffold(
+          body: GlassPill(warm: true, child: SizedBox(width: 300, height: 58)),
+        )));
+    final ink = tester.widget<Ink>(find.byType(Ink));
+    final gradient =
+        (ink.decoration as ShapeDecoration).gradient as LinearGradient;
+    expect(gradient.colors.first.r, greaterThan(gradient.colors.first.b));
+    expect(gradient.colors.last.r, greaterThan(gradient.colors.last.b));
+    expect(gradient.colors.first, isNot(gradient.colors.last));
+    for (final background in gradient.colors) {
+      final effective = Color.alphaBlend(background, theme.colorScheme.surface);
+      expect(
+          _contrast(theme.colorScheme.onSurface, effective), greaterThan(4.5));
+      expect(_contrast(const Color(0xFFF1DEAC), effective), greaterThan(4.5));
+    }
+  });
+
+  testWidgets("设置页按剩余空间布局，底部内容可以完整滚出并有滚动提示", (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Column(children: [
+      const Expanded(child: SettingView()),
+      Container(height: 140),
+    ]))));
+    await tester.pumpAndSettle();
+    final scroll = find.byType(SingleChildScrollView);
+    expect(tester.getSize(scroll).height, 460);
+    expect(tester.widget<Scrollbar>(find.byType(Scrollbar)).thumbVisibility,
+        isTrue);
+    await tester.drag(scroll, const Offset(0, -2000));
+    await tester.pumpAndSettle();
+    expect(find.text("$appName v$appVersion").hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets("系统切换主题时设置页即时更新并保留品牌栏", (tester) async {

@@ -1,4 +1,5 @@
 import "package:bobomusic/components/glass_pill.dart";
+import "package:bobomusic/components/sf_symbol.dart";
 import "package:flutter/material.dart";
 
 class MenuData {
@@ -37,6 +38,7 @@ class AppBottomBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 1, 14, 5),
         child: GlassPill(
+          warm: true,
           child: SizedBox(
             height: 58,
             child: LayoutBuilder(builder: (context, constraints) {
@@ -54,7 +56,9 @@ class AppBottomBar extends StatelessWidget {
                     width: slot,
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
-                        color: colors.onSurface.withValues(alpha: .10),
+                        color: theme.brightness == Brightness.dark
+                            ? const Color(0xFFE9D69C).withValues(alpha: .16)
+                            : colors.onSurface.withValues(alpha: .10),
                         shape: const StadiumBorder(),
                       ),
                     ),
@@ -87,7 +91,11 @@ class AppBottomBar extends StatelessWidget {
     final colors = theme.colorScheme;
     final active = (1 - distance).clamp(0.0, 1.0);
     final ink = Color.lerp(
-        colors.onSurfaceVariant, colors.onSecondaryContainer, active)!;
+        colors.onSurfaceVariant,
+        theme.brightness == Brightness.dark
+            ? const Color(0xFFF1DEAC)
+            : colors.onSecondaryContainer,
+        active)!;
     const shape = StadiumBorder();
     final iconOffset = (progress - index).clamp(-1.0, 1.0) * 2.5 * active;
     return Semantics(
@@ -121,8 +129,13 @@ class AppBottomBar extends StatelessWidget {
                         ),
                         Transform.scale(
                           scale: .88 + .12 * active,
-                          child: Icon(menu.activeIcon,
-                              color: ink.withValues(alpha: active), size: 22),
+                          child: menu.activeIcon == Icons.headphones_rounded
+                              ? SfSymbol("shareplay",
+                                  size: 22,
+                                  color: ink.withValues(alpha: active))
+                              : Icon(menu.activeIcon,
+                                  color: ink.withValues(alpha: active),
+                                  size: 22),
                         ),
                       ],
                     ),

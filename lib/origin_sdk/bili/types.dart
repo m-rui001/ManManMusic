@@ -57,7 +57,9 @@ class BiliSearchResponse extends SearchResponse {
     for (final row in result.whereType<Map<String, dynamic>>()) {
       final bvid = row["bvid"];
       if (row["type"] == "ketang" || bvid is! String || bvid.isEmpty ||
-          row["aid"] == null || row["title"] is! String) continue;
+          row["aid"] == null || row["title"] is! String) {
+        continue;
+      }
       data.add(BiliSearchItem.fromJson(row));
     }
     return BiliSearchResponse(

@@ -8,6 +8,7 @@ import "../origin_types.dart";
 import "./auth.dart";
 import "./sign.dart";
 import "./subtitle.dart";
+import "./subtitle_cache.dart";
 import "./ticket.dart";
 import "./types.dart";
 
@@ -302,7 +303,8 @@ class BiliClient implements OriginService {
       final response = await dio.get(
         Uri.parse(url).replace(queryParameters: query).toString(),
       );
-      if (response.statusCode != 200 || response.data["data"] is! Map<String, dynamic>) {
+      if (response.statusCode != 200 ||
+          response.data["data"] is! Map<String, dynamic>) {
         throw StateError("合集加载失败");
       }
       return response.data["data"] as Map<String, dynamic>;
@@ -423,48 +425,56 @@ class BiliClient implements OriginService {
       cid = await _fetchCid(aid: biliid.aid, bvid: biliid.bvid) ?? "";
       if (cid.isEmpty) return null;
     }
-    try {
-      await init();
-      final query = _signParams({
-        "aid": biliid.aid,
-        "bvid": biliid.bvid,
-        "cid": cid,
-      });
-      final response = await dio.get(
-        Uri.parse("https://api.bilibili.com/x/player/wbi/v2")
-            .replace(queryParameters: query)
-            .toString(),
-        options: Options(
-          extra: {"silent": true},
-          receiveTimeout: const Duration(seconds: 10),
-        ),
-      );
-      final data = response.data is Map ? response.data["data"] : null;
-      final subtitle = data is Map ? data["subtitle"] : null;
-      final list = subtitle is Map ? subtitle["subtitles"] : null;
-      if (list is! List || list.isEmpty) return null;
-      final entries = list.whereType<Map>().toList();
-      Map? chosen;
-      for (final lan in const ["zh-Hans", "zh-CN", "zh", "ai-zh"]) {
-        for (final entry in entries) {
-          if (entry["lan"] == lan) {
-            chosen = entry;
-            break;
+    final resolvedCid = cid;
+    return SubtitleCache.instance.getOrLoad(
+        video: biliid.bvid.isNotEmpty ? biliid.bvid : "av${biliid.aid}",
+        cid: resolvedCid,
+        load: () async {
+          try {
+            await init();
+            final query = _signParams({
+              "aid": biliid.aid,
+              "bvid": biliid.bvid,
+              "cid": cid,
+            });
+            final response = await dio.get(
+              Uri.parse("https://api.bilibili.com/x/player/wbi/v2")
+                  .replace(queryParameters: query)
+                  .toString(),
+              options: Options(
+                extra: {"silent": true},
+                receiveTimeout: const Duration(seconds: 10),
+              ),
+            );
+            final data = response.data is Map ? response.data["data"] : null;
+            final subtitle = data is Map ? data["subtitle"] : null;
+            final list = subtitle is Map ? subtitle["subtitles"] : null;
+            if (list is! List || list.isEmpty) return null;
+            final entries = list.whereType<Map>().toList();
+            if (entries.isEmpty) return null;
+            Map? chosen;
+            for (final lan in const ["zh-Hans", "zh-CN", "zh", "ai-zh"]) {
+              for (final entry in entries) {
+                if (entry["lan"] == lan) {
+                  chosen = entry;
+                  break;
+                }
+              }
+              if (chosen != null) break;
+            }
+            chosen ??= entries.first;
+            var url = "${chosen["subtitle_url"] ?? ""}";
+            if (url.isEmpty) return null;
+            if (url.startsWith("//")) url = "https:$url";
+            final json = await _subtitleDio.get(url);
+            final body =
+                json.data is String ? jsonDecode(json.data) : json.data;
+            if (body is! Map<String, dynamic>) return null;
+            return subtitleToLrc(body);
+          } catch (_) {
+            return null;
           }
-        }
-        if (chosen != null) break;
-      }
-      chosen ??= entries.first;
-      var url = "${chosen["subtitle_url"] ?? ""}";
-      if (url.isEmpty) return null;
-      if (url.startsWith("//")) url = "https:$url";
-      final json = await _subtitleDio.get(url);
-      final body = json.data is String ? jsonDecode(json.data) : json.data;
-      if (body is! Map<String, dynamic>) return null;
-      return subtitleToLrc(body);
-    } catch (_) {
-      return null;
-    }
+        });
   }
 
   // 获取音乐播放地址

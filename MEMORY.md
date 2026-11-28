@@ -68,6 +68,15 @@ flutter analyze && flutter test
 - 文档：`README.md`、`docs/新增功能说明.md`
 - 待真机验证：网页登录、收藏夹导入、两机一起听（准入 / 共管 / 提示音 / 掉线）
 
+## Cirro 反编译（2026-11-28）
+- 双版本：`Cirro-alpha53.APK`（git 16500e02）/ `Cirro-alpha63.APK`（git d327a92e），Kotlin+Compose，R8 混淆
+- 工具链 `build/cirro-inspection/`：jadx 1.5.1 + 便携 JRE17；输出 `decompiled53/` 与 `decompiled/`
+- 字符串 diff：`strings-new63.txt`（+79）/ `strings-gone53.txt`（−25）
+- 报告：根目录 `Cirro-alpha63改动统计.md`（已重写为 53→63 真实 diff + 移植建议）
+- **53→63 真新增**：黑胶唱盘（61张GZ纹理+EMD配色；目录63文件含README/catalog）、MV应用内横屏全屏+辉光、曲风页、新近发布/新歌精选、艺人页代表作/最新发行、音乐回忆/最近播放入口、定时关闭、新建播放列表、播放模式选择面板、SF动画图标、Inter-Light、百度统计SDK（负面）、pearmesh去Apple-LUT改手写曲线、ONNX 1.22→1.23
+- **53就有的（勿再当新增）**：人声分离四模型、制作人员、同播共享官方协议、桌面图标四套、字体三选、动态取色、杜比测试、音量平衡、拍一拍、设备接力、日志导出、扫码登录、歌词四源
+- 用户已批准移植：模式选择面板、字幕缓存+版本号、GZ真实纹理+EMD、SF图标、定时徽标；明确不做倍速/长按加速。
+
 ## 坑（踩过，别再踩）
 - **Write 工具覆盖文件前必须先 Read**，否则报 "File has been modified since read" 并静默失败
 - 用 REPL 写 Dart 源码时，模板字符串里的 ${ 会被 JS 插值 → 用 String.raw + 占位符替换
@@ -76,3 +85,14 @@ flutter analyze && flutter test
 - **CI 每次构建会生成随机 debug keystore** → 已改用正式签名（Secrets：`KEYSTORE_BASE64` / `KEY_PROPERTIES`）
 - `flutter_inappwebview` 要求 AGP ≥ 8.0.1 / minSdk 19 / compileSdk 34
 - 命令行输出里连续空行可能被折叠，看文件请用 `python -c "print(repr(...))"` 确认
+
+## v3.0.7（本轮实现）
+- 默认真实黑胶：`vinyl_record.dart`；`vinyl_matcher.dart` 用 Celebi 4色量化、HCT距离、带残量反向边的最小费用流 EMD；主色项0.5、文件名打平、有界HCT/RGB微调、128项匹配缓存。全部61张纹理（非63张；APK目录的另外两个是README/catalog）。右下角切方形并记住偏好。
+- SF Symbols：5个中号轮廓转换为SVG，播放/一起听/加人界面接入；沿用Flutter缩放淡入过渡，不解释Apple私有动画关键帧。
+- `player.dart` 展开终点为全屏、圆角归零、opaque路由；展开时收起键盘；修正上拉手势分母同步新终点。深色迷你播放器/底栏为暖烟金渐变、浅金边缘与选中态。
+- 最近播放走 `PlayerModel/AudioPlayerHandler/BBPlayer.playHistory`，持久化stopAfterCurrent，所有模式均播完停，不改全局模式、不清空待播队列；手动选列表恢复正常续播。
+- 播放页更多菜单打开对应B站合集/多P/本地歌单；`source_list.dart`按真实视频ID读取，不按标题搜索，兼容旧历史无seasonId。已知合集名可直接点开。
+- 字幕缓存 `subtitle_cache.dart` 格式版本1，视频ID+cid键，48条/512K字符上限，同键请求合并；不缓存失败/空结果，格式不符丢弃。默认不新增开关。
+- 设置页用父约束视口、滚动内容内padding、独立常显Scrollbar，去掉全屏height和重复底部safe area。
+- 本地验证：flutter analyze --no-pub 无问题，flutter test --no-pub 117 tests passed；本地pub.dev解析成功但Windows插件symlink提示不影响Dart测试，Android由CI构建。锁文件保留原版本，仅material_color_utilities改为直接依赖。
+- 本轮开工前ios/整目录已在工作区被删除；这是用户已有变更，不包含在本轮提交中。problem.jpg/problem2.jpg同样不提交。

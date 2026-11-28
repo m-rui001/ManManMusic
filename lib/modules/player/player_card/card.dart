@@ -4,6 +4,9 @@ import "dart:async";
 import "dart:math" as math;
 import "dart:ui" as ui;
 
+import "package:bobomusic/modules/player/player_card/source_list.dart";
+import "package:bobomusic/modules/setting/playback_prefs.dart";
+
 import "package:bobomusic/components/continuous_rounding.dart";
 import "package:bobomusic/components/pressable.dart";
 import "package:bobomusic/components/sheet/bottom_sheet.dart";
@@ -53,7 +56,7 @@ class PlayerCardState extends State<PlayerCard> {
   ImageInfo? _imageInfo;
   ImageStreamListener? _imageListener;
   MusicItem? _artworkTrack;
-  bool _vinyl = false;
+  bool _vinyl = PlaybackPrefs.instance.vinylArtwork;
   bool _lyrics = false;
   bool _savingLike = false;
   int _favoriteRead = 0;
@@ -217,6 +220,12 @@ class PlayerCardState extends State<PlayerCard> {
     }
   }
 
+  void _toggleArtwork() {
+    AppHaptics.selection();
+    setState(() => _vinyl = !_vinyl);
+    unawaited(PlaybackPrefs.instance.setVinylArtwork(_vinyl));
+  }
+
   void _toggleStage() {
     AppHaptics.selection();
     setState(() => _lyrics = !_lyrics);
@@ -262,6 +271,11 @@ class PlayerCardState extends State<PlayerCard> {
                     : "定时到期时间 $time"));
   }
 
+  void _openSource(MusicItem music) {
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => TrackSourcePage(music: music)));
+  }
+
   Widget _moreActions(MusicItem music) {
     return Pressable(
       child: IconButton(
@@ -270,6 +284,25 @@ class PlayerCardState extends State<PlayerCard> {
         onPressed: () => openBottomSheet(
           context,
           [
+            if (music.origin == OriginType.bili && music.id.isNotEmpty)
+              SheetItem(
+                title: "打开对应列表",
+                subtitle: "直接查看 B 站合集或多分 P 列表",
+                icon: Icons.video_library_outlined,
+                onPressed: () => _openSource(music),
+              ),
+            if ([
+              TableName.myMusic,
+              TableName.musicLocal,
+              TableName.musicWaitPlay
+            ].contains(music.orderName))
+              SheetItem(
+                title: "打开${music.orderName}",
+                icon: Icons.library_music_outlined,
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => TrackSourcePage(
+                        music: music, localOrder: music.orderName))),
+              ),
             SheetItem(
                 title: "定时暂停",
                 icon: Icons.bedtime_outlined,
@@ -303,7 +336,7 @@ class PlayerCardState extends State<PlayerCard> {
             SheetItem(
               title: _vinyl ? "方形封面" : "黑胶封面",
               icon: _vinyl ? Icons.crop_square_rounded : Icons.album_outlined,
-              onPressed: () => setState(() => _vinyl = !_vinyl),
+              onPressed: _toggleArtwork,
             ),
           ],
           header: SheetHeader(
@@ -496,6 +529,23 @@ class PlayerCardState extends State<PlayerCard> {
                       color: colors.onSurfaceVariant, letterSpacing: .15),
                 ),
               ],
+              if (music.collectionName.isNotEmpty &&
+                  music.origin == OriginType.bili) ...[
+                const SizedBox(height: 4),
+                Semantics(
+                  button: true,
+                  label: "打开对应列表",
+                  child: InkWell(
+                    onTap: () => _openSource(music),
+                    child: Text(clearHtmlTags(music.collectionName),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.primary,
+                            decoration: TextDecoration.underline)),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -580,6 +630,7 @@ class PlayerCardState extends State<PlayerCard> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        SleepTimerBadge(onPressed: _showSleepTimer),
         _buildMusicInfo(context, player, music),
         const SizedBox(height: 7),
         PlayerProgress(key: ValueKey(music.id), color: colors.onSurface),
@@ -621,6 +672,14 @@ class PlayerCardState extends State<PlayerCard> {
               label: const Text("音质"),
             ),
             PlayerListButton(size: 24, color: colors.onSurfaceVariant),
+            IconButton(
+              tooltip: _vinyl ? "切换方形封面" : "切换黑胶封面",
+              onPressed: _toggleArtwork,
+              icon: Icon(
+                  _vinyl ? Icons.crop_square_rounded : Icons.album_outlined,
+                  size: 22,
+                  color: colors.onSurfaceVariant),
+            ),
           ],
         ),
       ],
@@ -797,6 +856,58 @@ class PartyLockBanner extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Timer state remains visible without opening the action sheet.
+class SleepTimerBadge extends StatefulWidget {
+  const SleepTimerBadge({super.key, required this.onPressed});
+  final VoidCallback onPressed;
+  @override
+  State<SleepTimerBadge> createState() => _SleepTimerBadgeState();
+}
+
+class _SleepTimerBadgeState extends State<SleepTimerBadge> {
+  Timer? _clock;
+  @override
+  void initState() {
+    super.initState();
+    _clock = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.watch<PlayerModel>();
+    final end = player.sleepDeadline;
+    if (end == null && !player.waitingForTrackEnd) {
+      return const SizedBox.shrink();
+    }
+    final minutes = end == null
+        ? 0
+        : (end.difference(DateTime.now()).inSeconds / 60).ceil().clamp(0, 999);
+    final colors = Theme.of(context).colorScheme;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton.icon(
+        style: TextButton.styleFrom(
+            foregroundColor: colors.onTertiaryContainer,
+            backgroundColor: colors.tertiaryContainer,
+            visualDensity: VisualDensity.compact),
+        onPressed: widget.onPressed,
+        icon: const Icon(Icons.bedtime_outlined, size: 15),
+        label: Text(player.waitingForTrackEnd
+            ? "定时中 · 本首结束后暂停"
+            : "定时中 · $minutes 分钟后暂停"),
+      ),
     );
   }
 }

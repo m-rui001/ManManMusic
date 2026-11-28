@@ -104,6 +104,13 @@ class PlayerModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// History is a single audition, independent of the saved list/mode.
+  Future<void> playHistory(MusicItem music) async {
+    if (PartyControl.blocked()) return;
+    await _playerHandler?.playHistory(music);
+    notifyListeners();
+  }
+
   // 暂停
   Future<void> pause() async {
     if (PartyControl.blocked()) return;

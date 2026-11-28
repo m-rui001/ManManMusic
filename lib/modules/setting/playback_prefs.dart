@@ -13,12 +13,26 @@ class PlaybackPrefs extends ChangeNotifier {
 
   /// 播放超过 3 秒时，「上一首」先回到本曲开头，再按一次才切上一首
   bool restartOnPrevious = true;
+  bool vinylArtwork = true;
+  static const _vinylKey = "player_vinyl_artwork";
 
   Future<void> init() async {
     final storage = await SharedPreferences.getInstance();
     restartOnPrevious =
         storage.getBool(CacheKey.restartOnPrevious) ?? restartOnPrevious;
+    vinylArtwork = storage.getBool(_vinylKey) ?? true;
     notifyListeners();
+  }
+
+  Future<void> setVinylArtwork(bool value) async {
+    vinylArtwork = value;
+    notifyListeners();
+    try {
+      final storage = await SharedPreferences.getInstance();
+      await storage.setBool(_vinylKey, value);
+    } catch (_) {
+      // Artwork remains usable when preferences cannot be saved.
+    }
   }
 
   Future<void> setRestartOnPrevious(bool value) async {
