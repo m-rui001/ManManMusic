@@ -4,6 +4,7 @@ import "dart:async";
 import "dart:math" as math;
 import "dart:ui" as ui;
 
+import "package:bobomusic/modules/player/player_card/backdrop.dart";
 import "package:bobomusic/modules/player/player_card/source_list.dart";
 import "package:bobomusic/modules/setting/playback_prefs.dart";
 
@@ -63,9 +64,6 @@ class PlayerCardState extends State<PlayerCard> {
   static const _fallbackTone = Color(0xFF81ADA1);
   Color _artTone = _fallbackTone;
   final List<StreamSubscription?> _subscriptions = [];
-
-  static Widget _noDither(BuildContext _, Object __, StackTrace? ___) =>
-      const SizedBox.shrink();
 
   @override
   void initState() {
@@ -351,7 +349,7 @@ class PlayerCardState extends State<PlayerCard> {
 
   Widget _buildStage(PlayerModel player, MusicItem music, double safeTop) {
     final stage = _lyrics
-        ? LyricsScroller(key: ValueKey(music.id))
+        ? LyricsScroller(key: ValueKey(music.id), onEmptyTap: _toggleStage)
         : LayoutBuilder(builder: (context, constraints) {
             final side = math.min(constraints.maxWidth, constraints.maxHeight);
             if (side <= 0) return const SizedBox.shrink();
@@ -366,23 +364,25 @@ class PlayerCardState extends State<PlayerCard> {
               ),
             );
             final animation = widget.transitionController;
-            if (animation == null) return Center(child: cover);
+            if (animation == null) {
+              return Align(alignment: const Alignment(0, -.16), child: cover);
+            }
             return AnimatedBuilder(
               animation: animation,
               child: cover,
               builder: (context, child) {
                 final t = animation.value;
                 final end = Offset((constraints.maxWidth - side) / 2,
-                    (constraints.maxHeight - side) / 2);
+                    (constraints.maxHeight - side) * .42);
                 // The stage starts 24dp from the card edge and below its safe area.
-                final origin = Offset(-12, 8 - 12 - safeTop);
+                final origin = Offset(-12, 9 - 12 - safeTop);
                 return Align(
                   alignment: Alignment.topLeft,
                   child: Transform.translate(
                     offset: Offset.lerp(origin, end, t)!,
                     child: Transform.scale(
                       alignment: Alignment.topLeft,
-                      scale: ui.lerpDouble(44 / side, 1, t)!,
+                      scale: ui.lerpDouble(36 / side, 1, t)!,
                       child: child,
                     ),
                   ),
@@ -540,9 +540,8 @@ class PlayerCardState extends State<PlayerCard> {
                     child: Text(clearHtmlTags(music.collectionName),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.primary,
-                            decoration: TextDecoration.underline)),
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: colors.primary)),
                   ),
                 ),
               ],
@@ -635,32 +634,48 @@ class PlayerCardState extends State<PlayerCard> {
         const SizedBox(height: 7),
         PlayerProgress(key: ValueKey(music.id), color: colors.onSurface),
         const SizedBox(height: 18),
-        IconButtonTheme(
-          data: IconButtonThemeData(
-            style: IconButton.styleFrom(
-              fixedSize: const Size.square(56),
-              backgroundColor: colors.onSurface.withValues(alpha: .10),
-              shape: const StadiumBorder(),
+        LayoutBuilder(builder: (context, constraints) {
+          // Cirro qe4.b: 80 / 144 / 80dp with 8dp gaps. Shrink the whole
+          // group together on a narrow phone instead of clipping the buttons.
+          final scale = math.min(1.0, constraints.maxWidth / 320);
+          final side = 80 * scale;
+          return Center(
+            child: SizedBox(
+              width: 320 * scale,
+              height: side,
+              child: IconButtonTheme(
+                data: IconButtonThemeData(
+                  style: IconButton.styleFrom(
+                    minimumSize: Size.square(side),
+                    backgroundColor: colors.onSurface.withValues(alpha: .10),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    SizedBox.square(
+                      dimension: side,
+                      child:
+                          PrevButton(size: 32 * scale, color: colors.onSurface),
+                    ),
+                    SizedBox(width: 8 * scale),
+                    SizedBox(
+                      width: 144 * scale,
+                      height: side,
+                      child: const PlayButton(prominent: true),
+                    ),
+                    SizedBox(width: 8 * scale),
+                    SizedBox.square(
+                      dimension: side,
+                      child:
+                          NextButton(size: 32 * scale, color: colors.onSurface),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: Center(
-                    child: PrevButton(size: 29, color: colors.onSurface)),
-              ),
-              const SizedBox(width: 13),
-              const Expanded(flex: 5, child: PlayButton(prominent: true)),
-              const SizedBox(width: 13),
-              Expanded(
-                flex: 3,
-                child: Center(
-                    child: NextButton(size: 29, color: colors.onSurface)),
-              ),
-            ],
-          ),
-        ),
+          );
+        }),
         const SizedBox(height: 13),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -672,14 +687,6 @@ class PlayerCardState extends State<PlayerCard> {
               label: const Text("音质"),
             ),
             PlayerListButton(size: 24, color: colors.onSurfaceVariant),
-            IconButton(
-              tooltip: _vinyl ? "切换方形封面" : "切换黑胶封面",
-              onPressed: _toggleArtwork,
-              icon: Icon(
-                  _vinyl ? Icons.crop_square_rounded : Icons.album_outlined,
-                  size: 22,
-                  color: colors.onSurfaceVariant),
-            ),
           ],
         ),
       ],
@@ -695,11 +702,11 @@ class PlayerCardState extends State<PlayerCard> {
     final safeTop = MediaQuery.paddingOf(context).top;
     final dark = theme.brightness == Brightness.dark;
     final tone = HSLColor.fromColor(_artTone);
-    final colors = ColorScheme.fromSeed(
+    final colors = GlassBackdropMaterial.readablePalette(ColorScheme.fromSeed(
       seedColor: _artTone,
       brightness: theme.brightness,
       surface: tone.withLightness(dark ? .145 : .95).toColor(),
-    );
+    ));
     return Theme(
       data: theme.copyWith(
         colorScheme: colors,
@@ -713,47 +720,9 @@ class PlayerCardState extends State<PlayerCard> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (_imageProvider != null)
-              Positioned.fill(
-                child: ImageFiltered(
-                  imageFilter: ui.ImageFilter.blur(sigmaX: 34, sigmaY: 34),
-                  child: Opacity(
-                    opacity: .64,
-                    child: Image(
-                      image: ResizeImage(_imageProvider!, width: 180),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                    ),
-                  ),
-                ),
-              ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    tone
-                        .withLightness(dark ? .24 : .88)
-                        .toColor()
-                        .withValues(alpha: dark ? .38 : .58),
-                    colors.surface.withValues(alpha: dark ? .60 : .80),
-                    colors.surface,
-                  ],
-                  stops: const [0, .55, 1],
-                ),
-              ),
-            ),
-            // 8bit 渐变在大面积纯色上会出色带，铺一层极淡的噪点打散
-            const IgnorePointer(
-              child: SizedBox.expand(
-                child: Image(
-                  image: AssetImage("assets/images/dither.png"),
-                  fit: BoxFit.none,
-                  repeat: ImageRepeat.repeat,
-                  errorBuilder: _noDither,
-                ),
-              ),
+            PlayerGlassBackdrop(
+              artwork: _imageInfo?.image,
+              colors: colors,
             ),
             _dismissGesture(SafeArea(
               child: LayoutBuilder(builder: (context, constraints) {
@@ -794,7 +763,7 @@ class PlayerCardState extends State<PlayerCard> {
                               ],
                             ),
                     ),
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 16),
                   ],
                 );
               }),

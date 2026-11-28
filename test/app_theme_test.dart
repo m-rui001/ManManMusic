@@ -56,6 +56,13 @@ void main() {
     expect(gradient.colors.first.r, greaterThan(gradient.colors.first.b));
     expect(gradient.colors.last.r, greaterThan(gradient.colors.last.b));
     expect(gradient.colors.first, isNot(gradient.colors.last));
+    expect(gradient.colors.first, WarmChromePalette.top.withValues(alpha: .96));
+    expect(
+        gradient.colors.last, WarmChromePalette.bottom.withValues(alpha: .96));
+    expect(_contrast(WarmChromePalette.active, WarmChromePalette.indicator),
+        greaterThan(4.5));
+    expect(_contrast(WarmChromePalette.inactive, WarmChromePalette.top),
+        greaterThan(4.5));
     for (final background in gradient.colors) {
       final effective = Color.alphaBlend(background, theme.colorScheme.surface);
       expect(

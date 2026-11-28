@@ -23,7 +23,11 @@ Duration lyricSeekPosition(int lineMs, int offsetMs, Duration? duration) {
 
 /// Follow and seek the sentence timestamps supplied by the video.
 class LyricsScroller extends StatefulWidget {
-  const LyricsScroller({super.key});
+  const LyricsScroller({super.key, this.onEmptyTap});
+
+  /// Only the empty/loading stage is dismissible by a background tap.
+  /// Sentence taps keep their existing seek behavior when lyrics are available.
+  final VoidCallback? onEmptyTap;
 
   @override
   State<LyricsScroller> createState() => _LyricsScrollerState();
@@ -242,40 +246,40 @@ class _LyricsScrollerState extends State<LyricsScroller> {
     ColorScheme colors,
     bool matchable,
   ) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (identical(_matchingTrack, music)) ...[
-            SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(
-                  strokeWidth: 2, color: colors.onSurfaceVariant),
-            ),
-            const SizedBox(height: 14),
-            Text("正在匹配字幕",
-                style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant)),
-          ] else ...[
-            Icon(Icons.subtitles_outlined,
-                size: 30, color: colors.onSurfaceVariant),
-            const SizedBox(height: 12),
-            Text(
-              matchable ? "这条视频没有可用字幕" : "这首歌没有歌词",
-              style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-            ),
-            if (matchable) ...[
-              const SizedBox(height: 10),
-              TextButton(
-                onPressed: () {
-                  _attempted = music;
-                  _autoMatch(music);
-                },
-                child: const Text("重新匹配", style: TextStyle(fontSize: 12)),
-              ),
+    return Semantics(
+      button: widget.onEmptyTap != null,
+      label: widget.onEmptyTap == null ? null : "返回专辑封面",
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onEmptyTap,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (identical(_matchingTrack, music)) ...[
+                SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: colors.onSurfaceVariant),
+                ),
+                const SizedBox(height: 14),
+                Text("正在匹配字幕",
+                    style: TextStyle(
+                        fontSize: 13, color: colors.onSurfaceVariant)),
+              ] else ...[
+                Icon(Icons.subtitles_outlined,
+                    size: 30, color: colors.onSurfaceVariant),
+                const SizedBox(height: 12),
+                Text(
+                  matchable ? "这条视频没有可用字幕" : "这首歌没有歌词",
+                  style:
+                      TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+                ),
+              ],
             ],
-          ],
-        ],
+          ),
+        ),
       ),
     );
   }

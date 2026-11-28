@@ -36,13 +36,13 @@ class AppBottomBar extends StatelessWidget {
       top: false,
       minimum: const EdgeInsets.only(bottom: 11),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 1, 14, 5),
+        padding: const EdgeInsets.fromLTRB(12, 1, 12, 1),
         child: GlassPill(
           warm: true,
           child: SizedBox(
-            height: 58,
+            height: 64,
             child: LayoutBuilder(builder: (context, constraints) {
-              const inset = 5.0;
+              const inset = 4.0;
               final count = menus.length;
               final slot = (constraints.maxWidth - inset * 2) / count;
               final progress = (page ?? currentIndex.toDouble())
@@ -57,7 +57,7 @@ class AppBottomBar extends StatelessWidget {
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
                         color: theme.brightness == Brightness.dark
-                            ? const Color(0xFFE9D69C).withValues(alpha: .16)
+                            ? WarmChromePalette.indicator
                             : colors.onSurface.withValues(alpha: .10),
                         shape: const StadiumBorder(),
                       ),
@@ -91,9 +91,11 @@ class AppBottomBar extends StatelessWidget {
     final colors = theme.colorScheme;
     final active = (1 - distance).clamp(0.0, 1.0);
     final ink = Color.lerp(
-        colors.onSurfaceVariant,
         theme.brightness == Brightness.dark
-            ? const Color(0xFFF1DEAC)
+            ? WarmChromePalette.inactive
+            : colors.onSurfaceVariant,
+        theme.brightness == Brightness.dark
+            ? WarmChromePalette.active
             : colors.onSecondaryContainer,
         active)!;
     const shape = StadiumBorder();
@@ -117,7 +119,7 @@ class AppBottomBar extends StatelessWidget {
                 Transform.translate(
                   offset: Offset(iconOffset, 0),
                   child: SizedBox.square(
-                    dimension: 26,
+                    dimension: 30,
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
@@ -125,17 +127,17 @@ class AppBottomBar extends StatelessWidget {
                           scale: .88 + .12 * (1 - active),
                           child: Icon(menu.icon,
                               color: ink.withValues(alpha: 1 - active),
-                              size: 22),
+                              size: 26),
                         ),
                         Transform.scale(
                           scale: .88 + .12 * active,
                           child: menu.activeIcon == Icons.headphones_rounded
                               ? SfSymbol("shareplay",
-                                  size: 22,
+                                  size: 26,
                                   color: ink.withValues(alpha: active))
                               : Icon(menu.activeIcon,
                                   color: ink.withValues(alpha: active),
-                                  size: 22),
+                                  size: 26),
                         ),
                       ],
                     ),

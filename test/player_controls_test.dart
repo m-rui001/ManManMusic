@@ -2,6 +2,9 @@ import "dart:async";
 import "dart:ui" show SemanticsAction;
 
 import "package:bobomusic/components/search_field.dart";
+import "package:bobomusic/components/glass_pill.dart";
+import "package:bobomusic/modules/tabbar/app_bottom_bar.dart";
+import "package:bobomusic/modules/tabbar/app_navigation.dart";
 
 import "package:bobomusic/constants/theme_color.dart";
 import "package:bobomusic/modules/player/player_card/vinyl_record.dart";
@@ -12,6 +15,7 @@ import "package:bobomusic/modules/player/utils.dart";
 import "package:bobomusic/modules/player/model.dart";
 import "package:bobomusic/modules/player/source.dart" show music2mediaItem;
 import "package:bobomusic/modules/player/audio_options.dart";
+import "package:bobomusic/modules/player/artwork.dart";
 import "package:bobomusic/modules/player/instance.dart" show AutoCloseMusic;
 import "package:bobomusic/modules/player/lyrics_card/lyric_scroller.dart";
 import "package:bobomusic/modules/player/player.dart";
@@ -19,6 +23,8 @@ import "package:bobomusic/modules/player/player_card/card.dart";
 import "package:bobomusic/modules/player/player_card/current_list.dart";
 import "package:bobomusic/modules/player/player_card/progress.dart";
 import "package:bobomusic/origin_sdk/origin_types.dart";
+import "package:bobomusic/origin_sdk/bili/client.dart";
+import "package:bobomusic/origin_sdk/service.dart" as origin;
 import "package:bot_toast/bot_toast.dart";
 import "package:flutter/material.dart";
 import "package:flutter/services.dart";
@@ -594,11 +600,21 @@ void main() {
         .first;
     expect(tester.widget<ClipRRect>(clip).borderRadius, BorderRadius.zero);
     expect(find.byType(VinylRecordWidget), findsOneWidget);
-    await tester.tap(find.byTooltip("切换方形封面"));
-    await tester.pump();
+    expect(find.byTooltip("切换方形封面"), findsNothing);
+    expect(find.byTooltip("切换黑胶封面"), findsNothing);
+    final bottomRow = find
+        .ancestor(of: find.byType(PlayerListButton), matching: find.byType(Row))
+        .first;
+    expect(tester.widget<Row>(bottomRow).children, hasLength(3));
+    await tester.tap(find.byTooltip("更多播放选项"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("方形封面"));
+    await tester.pumpAndSettle();
     expect(find.byType(VinylRecordWidget), findsNothing);
-    await tester.tap(find.byTooltip("切换黑胶封面"));
-    await tester.pump();
+    await tester.tap(find.byTooltip("更多播放选项"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("黑胶封面"));
+    await tester.pumpAndSettle();
     expect(find.byType(VinylRecordWidget), findsOneWidget);
     expect(find.byType(LyricsScroller), findsNothing);
     final cover = find.bySemanticsLabel("查看歌词");
@@ -705,6 +721,126 @@ void main() {
     await tester.tap(find.bySemanticsLabel("回到封面"));
     await tester.pumpAndSettle();
     expect(find.byType(LyricsScroller), findsNothing);
+  });
+
+  testWidgets("迷你播放条56dp、导航64dp、间隔12dp，封面缩至36dp", (tester) async {
+    final player = LayoutPlayer(playing: false);
+    await tester.pumpWidget(ChangeNotifierProvider<PlayerModel>.value(
+      value: player,
+      child: MaterialApp(
+        theme: buildAppTheme(Colors.black, Brightness.dark),
+        home: Scaffold(
+            body: Column(children: [
+          const Spacer(),
+          const PlayerView(cancelMargin: true),
+          AppBottomBar(
+              currentIndex: 0,
+              menus: AppNavigationState.menus,
+              onItemTap: (_) {}),
+        ])),
+      ),
+    ));
+    final pills = find.byType(GlassPill);
+    expect(tester.getSize(pills.at(0)).height, 56);
+    expect(tester.getSize(pills.at(1)).height, 64);
+    expect(
+        tester.getTopLeft(pills.at(1)).dy -
+            tester.getBottomLeft(pills.at(0)).dy,
+        12);
+    final title = find.byType(PlayInfo);
+    final art = find.descendant(of: title, matching: find.byType(TrackArtwork));
+    expect(tester.getSize(art), const Size.square(36));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets("全屏主控制采用80/144/80比例并在小屏同比缩小", (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final player = LayoutPlayer(playing: false);
+    for (final width in [400.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 844);
+      await tester.pumpWidget(ChangeNotifierProvider<PlayerModel>.value(
+        value: player,
+        child: const MaterialApp(home: Scaffold(body: PlayerCard())),
+      ));
+      await tester.pumpAndSettle();
+      final scale = width == 400 ? 1.0 : 272 / 320;
+      final play = find.descendant(
+          of: find.byType(PlayerCard), matching: find.byTooltip("播放"));
+      final previous = find.descendant(
+          of: find.byType(PlayerCard), matching: find.byTooltip("上一首"));
+      expect(tester.getSize(play), Size(144 * scale, 80 * scale));
+      expect(tester.getSize(previous), Size.square(80 * scale));
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets("合集名称保留主题色与点击入口但不带下划线", (tester) async {
+    final player = EmptyLyricsPlayer();
+    await tester.pumpWidget(ChangeNotifierProvider<PlayerModel>.value(
+      value: player,
+      child: const MaterialApp(home: Scaffold(body: PlayerCard())),
+    ));
+    final title = find.text(player.track.collectionName);
+    final style = tester.widget<Text>(title).style!;
+    expect(style.decoration, isNot(TextDecoration.underline));
+    expect(style.color, Theme.of(tester.element(title)).colorScheme.primary);
+    final link = find.ancestor(of: title, matching: find.byType(InkWell)).first;
+    expect(tester.widget<InkWell>(link).onTap, isNotNull);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets("无可用字幕时不显示重试，轻点提示外空白返回封面", (tester) async {
+    final original = origin.service;
+    final subtitles = EmptySubtitleClient();
+    origin.service = subtitles;
+    addTearDown(() => origin.service = original);
+    final player = EmptyLyricsPlayer();
+    await tester.pumpWidget(ChangeNotifierProvider<PlayerModel>.value(
+      value: player,
+      child: const MaterialApp(home: Scaffold(body: PlayerCard())),
+    ));
+    await tester.tap(find.bySemanticsLabel("查看歌词"));
+    await tester.pumpAndSettle();
+    expect(find.text("这条视频没有可用字幕"), findsOneWidget);
+    expect(find.text("重新匹配"), findsNothing);
+    expect(subtitles.requests, 1);
+    final blank =
+        tester.getTopLeft(find.byType(LyricsScroller)) + const Offset(8, 8);
+    await tester.tapAt(blank);
+    await tester.pumpAndSettle();
+    expect(find.byType(LyricsScroller), findsNothing);
+    expect(find.bySemanticsLabel("查看歌词"), findsOneWidget);
+    expect(player.lyricsUpdates, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets("字幕请求未结束时也能点空白退出，迟到结果不改封面状态", (tester) async {
+    final original = origin.service;
+    final subtitles = EmptySubtitleClient()..pending = Completer<String?>();
+    origin.service = subtitles;
+    addTearDown(() => origin.service = original);
+    final player = EmptyLyricsPlayer();
+    await tester.pumpWidget(ChangeNotifierProvider<PlayerModel>.value(
+      value: player,
+      child: const MaterialApp(home: Scaffold(body: PlayerCard())),
+    ));
+    await tester.tap(find.bySemanticsLabel("查看歌词"));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text("正在匹配字幕"), findsOneWidget);
+    final blank =
+        tester.getTopLeft(find.byType(LyricsScroller)) + const Offset(8, 8);
+    await tester.tapAt(blank);
+    await tester.pumpAndSettle();
+    expect(find.byType(LyricsScroller), findsNothing);
+    subtitles.pending!.complete("[00:01.00]迟到的字幕");
+    await tester.pump();
+    expect(player.lyricsUpdates, 0);
+    expect(find.bySemanticsLabel("查看歌词"), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets("长按迷你播放器曲名复制干净文本", (tester) async {
@@ -907,4 +1043,37 @@ class TimerTestPlayer extends PlayerModel {
   @override
   bool get waitingForTrackEnd => waiting;
   void refresh() => notifyListeners();
+}
+
+class EmptySubtitleClient extends BiliClient {
+  int requests = 0;
+  Completer<String?>? pending;
+  @override
+  Future<String?> getSubtitleLrc(String id) async {
+    requests++;
+    return pending == null ? null : await pending!.future;
+  }
+}
+
+class EmptyLyricsPlayer extends TestPlayer {
+  EmptyLyricsPlayer() : super(const Duration(seconds: 100));
+  final track = MusicItem(
+    id: "123_fake_456",
+    cover: "",
+    name: "无字幕测试",
+    collectionName: "测试合集",
+    duration: 100,
+    author: "测试歌手",
+    origin: OriginType.bili,
+  );
+  int lyricsUpdates = 0;
+  @override
+  MusicItem get current => track;
+  @override
+  Future<bool> setLyrics(MusicItem music, String lyrics) async {
+    lyricsUpdates++;
+    music.lyric = lyrics;
+    notifyListeners();
+    return true;
+  }
 }

@@ -99,3 +99,11 @@ flutter analyze && flutter test
 - 已完成构建/发布：tag v3.0.7，源码提交5c65a99；Actions run46132099866（7m51s成功），CI静态检查/测试通过，日志确认使用正式签名。与dist原有旧包CERT.RSA的SHA256证书指纹相同。
 - APK `dist/ManManMusic-3.0.7.apk`（41,484,913字节），SHA256 `1db04b08695182f0115396683b1b45b116a7aeb9af9dc6152a98593609029f05`；已验证包内61张纹理+5个SF SVG。
 - Release https://github.com/m-rui001/ManManMusic/releases/tag/v3.0.7 ，直链 https://github.com/m-rui001/ManManMusic/releases/download/v3.0.7/ManManMusic-universal.apk 。待用户真机反馈，不宣称已真机验证。
+
+## v3.0.8（待 CI 发布）
+- 用户要求：底部去掉第4个封面按钮；合集链接去下划线；无字幕提示下去掉重试、点击空白返回封面；背景去颗粒并参考Cirro代码，不只凭截图；调整底部两条/主控尺寸配色。
+- `backdrop.dart` 新静态材质：多层封面+高斯近似Cirro六级模糊；两级饱和度(1.4→扩展clamp→.70)、亮度^1.25黑幕、HCT30/80 wash、输出clamp；无噪点PNG，无常驻mesh，无Moru。复用card已解析图片；clone保护异步，generation丢弃旧结果，按封面/配色/朝向缓存；退出释放。
+- Cirro证据与实现差异见 `docs/v3.0.8更新说明.md`（附Java/shader行号）；`build/cirro-inspection/focused/p8.java` 为mini条溢出方法单类重导出，56dp/36dp/48dp/28dp。nav64dp/4dp内缩、间距12dp，控制80/144/80dp+8dp间隔。暖橄榄金为用户偏好对应HCT hue96/chroma18，非Cirro固定RGB。
+- `card.dart` 只保留三个底部入口，更多菜单可换封面；合集无下划线；空歌词支持onEmptyTap，加载未完也能退出；已有歌词设置中的重新匹配不移除。
+- 本地最终 analyze 无问题、全量127 tests passed。新增静态shader样本/对比度/缓存图像生命周期/尺寸缩放/无字幕退出测试。版本3.0.8+14，回退appVersion3.0.8。
+- 构建/发布还需检查CI和签名；不提交用户已有ios删除、1.jpg/2.jpg/problem*.jpg。当前不要将本地测试等同真机效果。

@@ -165,7 +165,7 @@ class _PlayerViewState extends State<PlayerView> with TickerProviderStateMixin {
     if (music == null) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
     return Padding(
-      padding: EdgeInsets.fromLTRB(14, 4, 14, widget.cancelMargin ? 6 : 34),
+      padding: EdgeInsets.fromLTRB(12, 4, 12, widget.cancelMargin ? 11 : 34),
       // 往上拖迷你播放器（含进度细线）直接展开播放页，和点一下等价
       child: Listener(
         behavior: HitTestBehavior.translucent,
@@ -180,7 +180,7 @@ class _PlayerViewState extends State<PlayerView> with TickerProviderStateMixin {
             mainAxisSize: MainAxisSize.min,
             children: [
               SizedBox(
-                height: 60,
+                height: 54,
                 child: Row(
                   children: [
                     Expanded(
@@ -285,7 +285,7 @@ class PlayInfo extends StatelessWidget {
       padding: const EdgeInsets.only(left: 12, right: 4),
       child: Row(
         children: [
-          TrackArtwork(music: music, size: 44),
+          TrackArtwork(music: music, size: 36),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -371,7 +371,7 @@ class PlayButton extends StatelessWidget {
               tooltip: label,
               onPressed: toggle,
               style: IconButton.styleFrom(
-                minimumSize: const Size(0, 68),
+                minimumSize: const Size(0, 80),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(18)),
                 backgroundColor: colors.onSurface,
@@ -389,17 +389,17 @@ class PlayButton extends StatelessWidget {
           return Pressable(
             pressScale: .9,
             pressedColor: (color ?? colors.onSurface).withValues(alpha: .15),
-            child: IconButton.filledTonal(
+            child: IconButton(
               tooltip: label,
               onPressed: toggle,
               style: IconButton.styleFrom(
-                minimumSize: const Size.square(40),
+                minimumSize: const Size.square(48),
                 padding: EdgeInsets.zero,
                 shape: const CircleBorder(),
-                backgroundColor: colors.onSurface.withValues(alpha: .11),
+                backgroundColor: Colors.transparent,
                 foregroundColor: color ?? colors.onSurface,
               ),
-              iconSize: 23,
+              iconSize: size ?? 28,
               icon: morph(player.isPlaying
                   ? Icons.pause_rounded
                   : Icons.play_arrow_rounded),
