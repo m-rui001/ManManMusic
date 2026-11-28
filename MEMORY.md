@@ -96,3 +96,6 @@ flutter analyze && flutter test
 - 设置页用父约束视口、滚动内容内padding、独立常显Scrollbar，去掉全屏height和重复底部safe area。
 - 本地验证：flutter analyze --no-pub 无问题，flutter test --no-pub 117 tests passed；本地pub.dev解析成功但Windows插件symlink提示不影响Dart测试，Android由CI构建。锁文件保留原版本，仅material_color_utilities改为直接依赖。
 - 本轮开工前ios/整目录已在工作区被删除；这是用户已有变更，不包含在本轮提交中。problem.jpg/problem2.jpg同样不提交。
+- 已完成构建/发布：tag v3.0.7，源码提交5c65a99；Actions run46132099866（7m51s成功），CI静态检查/测试通过，日志确认使用正式签名。与dist原有旧包CERT.RSA的SHA256证书指纹相同。
+- APK `dist/ManManMusic-3.0.7.apk`（41,484,913字节），SHA256 `1db04b08695182f0115396683b1b45b116a7aeb9af9dc6152a98593609029f05`；已验证包内61张纹理+5个SF SVG。
+- Release https://github.com/m-rui001/ManManMusic/releases/tag/v3.0.7 ，直链 https://github.com/m-rui001/ManManMusic/releases/download/v3.0.7/ManManMusic-universal.apk 。待用户真机反馈，不宣称已真机验证。
