@@ -1,4 +1,6 @@
-import "package:bobomusic/modules/party/party_service.dart";
+import "package:bobomusic/modules/bili_account/bili_login_gate.dart";
+import "package:bobomusic/modules/party/party_page.dart";
+import "package:bobomusic/origin_sdk/bili/auth.dart";
 import "package:bobomusic/modules/player/model.dart";
 import "package:bobomusic/modules/share/share_payload.dart";
 import "package:flutter/material.dart";
@@ -144,7 +146,8 @@ class _ShareItem extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     desc,
-                    style: TextStyle(fontSize: 10, color: colors.onSurfaceVariant),
+                    style:
+                        TextStyle(fontSize: 10, color: colors.onSurfaceVariant),
                   ),
                 ],
               ),
@@ -159,13 +162,15 @@ class _ShareItem extends StatelessWidget {
 
 /// 创建房间并邀请
 Future<void> showPartyInviteDialog(BuildContext context) async {
+  if (!await BiliLoginGate.ensureLoggedIn(context) || !context.mounted) return;
   final player = Provider.of<PlayerModel>(context, listen: false);
   final music = player.current;
   if (music == null) return;
 
-  final party = PartyService.instance;
-  final ok = await party.createRoom(name: "房主");
-
+  final party = PartySession.instance;
+  if (party.isGuest) await party.leave();
+  if (!context.mounted) return;
+  final ok = await party.goOnline() && party.isHost;
   if (!context.mounted) return;
 
   final roomId = party.roomId;
@@ -173,6 +178,7 @@ Future<void> showPartyInviteDialog(BuildContext context) async {
     music: music,
     position: player.currentPosition.inMilliseconds,
     roomId: roomId,
+    from: BiliAuth.instance.uname,
   );
 
   await showDialog(
@@ -199,7 +205,9 @@ Future<void> showPartyInviteDialog(BuildContext context) async {
               const SizedBox(height: 6),
               Text(
                 "房主切换歌曲、拖动进度时，好友会自动跟随",
-                style: TextStyle(fontSize: 10, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+                style: TextStyle(
+                    fontSize: 10,
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant),
               ),
             ] else ...[
               const Text(
@@ -213,7 +221,8 @@ Future<void> showPartyInviteDialog(BuildContext context) async {
           if (ok)
             TextButton(
               onPressed: () async {
-                await SharePlus.instance.share(ShareParams(text: buildShareText(payload)));
+                await SharePlus.instance
+                    .share(ShareParams(text: buildShareText(payload)));
               },
               child: const Text("发送邀请"),
             ),

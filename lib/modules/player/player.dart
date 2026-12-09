@@ -46,9 +46,10 @@ class _PlayerViewState extends State<PlayerView> with TickerProviderStateMixin {
 
   @override
   void dispose() {
-    _preview?.remove();
-    _preview?.dispose();
-    _unfold?.dispose();
+    _removePreview();
+    final controller = _unfold;
+    _unfold = null;
+    controller?.dispose();
     super.dispose();
   }
 
@@ -129,11 +130,14 @@ class _PlayerViewState extends State<PlayerView> with TickerProviderStateMixin {
     try {
       await controller.reverse().orCancel;
     } on TickerCanceled {
-      return;
+      // The owner may already have disposed the controller.
+    } finally {
+      if (identical(_unfold, controller)) {
+        _removePreview();
+        _unfold = null;
+        controller.dispose();
+      }
     }
-    _removePreview();
-    _unfold = null;
-    controller.dispose();
   }
 
   void _onMiniPointerEnd(PointerEvent event) {

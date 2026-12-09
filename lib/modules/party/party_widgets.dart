@@ -1,5 +1,6 @@
 import "package:bobomusic/modules/party/party_roster.dart";
 import "package:bobomusic/modules/party/party_service.dart";
+import "package:bobomusic/modules/player/artwork.dart";
 import "package:bobomusic/utils/clear_html_tags.dart";
 import "package:flutter/material.dart";
 
@@ -56,7 +57,7 @@ class PartySelfCard extends StatelessWidget {
                 CircleAvatar(
                   radius: 21,
                   backgroundColor: colors.surfaceContainerHigh,
-                  backgroundImage: NetworkImage(face),
+                  backgroundImage: musicArtwork(face),
                 )
               else
                 Container(
@@ -258,9 +259,7 @@ class PartyRosterTile extends StatelessWidget {
                   child: CircleAvatar(
                     radius: 21,
                     backgroundColor: colors.surfaceContainerHigh,
-                    backgroundImage: member.face.isNotEmpty
-                        ? NetworkImage(member.face)
-                        : null,
+                    backgroundImage: musicArtwork(member.face),
                     child: member.face.isEmpty
                         ? Icon(Icons.person,
                             size: 20, color: colors.onSurfaceVariant)
@@ -428,7 +427,7 @@ class PartyMemberChips extends StatelessWidget {
           CircleAvatar(
             radius: 9,
             backgroundColor: colors.surfaceContainerHigh,
-            backgroundImage: face.isNotEmpty ? NetworkImage(face) : null,
+            backgroundImage: musicArtwork(face),
             child: face.isEmpty
                 ? Icon(Icons.person, size: 10, color: colors.onSurfaceVariant)
                 : null,

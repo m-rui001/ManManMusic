@@ -57,6 +57,9 @@ class SearchViewState extends State<SearchView> {
   bool _searchFailed = false;
   int _playRequest = 0;
   int _seasonRequest = 0;
+  Future<SharedPreferences>? _prefsFuture;
+  Future<SharedPreferences> get _prefs =>
+      _prefsFuture ??= SharedPreferences.getInstance();
   final List<SearchItem> _searchItemList = [];
   List<String> _searchHistory = [];
   List<String> _searchSuggest = [];
@@ -128,6 +131,28 @@ class SearchViewState extends State<SearchView> {
       if (mounted && request == _playRequest) {
         BotToast.showText(text: "音频详情加载失败");
       }
+    }
+  }
+
+  Future<void> _onLongPressMusic(SearchItem item) async {
+    final request = ++_playRequest;
+    final generation = _generation;
+    final route = ModalRoute.of(context);
+    bool active() =>
+        mounted &&
+        request == _playRequest &&
+        generation == _generation &&
+        route?.isCurrent == true;
+    try {
+      final detail = await service.searchDetail(item.id);
+      if (!active()) return;
+      if (detail.type == SearchType.orderName) {
+        _onClickCollection(detail);
+      } else {
+        _showMusicActions(detail);
+      }
+    } catch (_) {
+      if (active()) BotToast.showText(text: "音频详情加载失败");
     }
   }
 
@@ -366,7 +391,8 @@ class SearchViewState extends State<SearchView> {
   }
 
   getSearchHistory() async {
-    final list = await getSearchHistoryData();
+    final storage = await _prefs;
+    final list = storage.getStringList(CacheKey.searchHistory) ?? [];
     if (!mounted) return;
     setState(() {
       _searchHistory = list;
@@ -375,7 +401,7 @@ class SearchViewState extends State<SearchView> {
 
   Future<void> updateSearchHistory(String keyword,
       {bool isDelete = false}) async {
-    final localStorage = await SharedPreferences.getInstance();
+    final localStorage = await _prefs;
     final list = localStorage.getStringList(CacheKey.searchHistory) ?? [];
     if (list.contains(keyword)) {
       list.remove(keyword);
@@ -383,10 +409,10 @@ class SearchViewState extends State<SearchView> {
     // 添加
     if (!isDelete) {
       list.insert(0, keyword);
-      // 最多 40 条
-      if (list.length > 20) {
-        list.removeLast();
-      }
+    }
+    // 最多 40 条
+    if (list.length > 40) {
+      list.removeRange(40, list.length);
     }
     await localStorage.setStringList(CacheKey.searchHistory, list);
     if (!mounted) return;
@@ -405,6 +431,15 @@ class SearchViewState extends State<SearchView> {
   }
 
   Timer? _debounceTimer;
+
+  List<String> _uniqueSuggestions(Iterable<String> items) {
+    final seen = <String>{};
+    return items
+        .where((item) => item.isNotEmpty && seen.add(item.toLowerCase()))
+        .take(12)
+        .toList();
+  }
+
   void _onInputChange(String value) {
     _generation++;
     _debounceTimer?.cancel();
@@ -421,9 +456,9 @@ class SearchViewState extends State<SearchView> {
       setState(() => _searchSuggest = []);
       return;
     }
-    final matchingHistory = _searchHistory
-        .where((item) => item.toLowerCase().contains(keyword.toLowerCase()))
-        .toList();
+    final normalizedKeyword = keyword.toLowerCase();
+    final matchingHistory = _uniqueSuggestions(_searchHistory
+        .where((item) => item.toLowerCase().contains(normalizedKeyword)));
     setState(() {
       _searchSuggest = matchingHistory;
       _loading = false;
@@ -438,10 +473,10 @@ class SearchViewState extends State<SearchView> {
             _keywordController.text.trim() != keyword) {
           return;
         }
-        final suggestions = <String>{
+        final suggestions = _uniqueSuggestions([
           ...matchingHistory,
           ...results.map((item) => item.value),
-        }.where((item) => item.isNotEmpty).take(12).toList();
+        ]);
         setState(() => _searchSuggest = suggestions);
       } catch (_) {
         // Local history suggestions remain available offline.
@@ -621,19 +656,7 @@ class SearchViewState extends State<SearchView> {
                     ),
                     subtitle: TextTags(tags: tags),
                     onTap: () => _onClickMusic(item),
-                    onLongPress: () async {
-                      try {
-                        final detail = await service.searchDetail(item.id);
-                        if (!mounted) return;
-                        if (detail.type == SearchType.orderName) {
-                          _onClickCollection(detail);
-                        } else {
-                          _showMusicActions(detail);
-                        }
-                      } catch (_) {
-                        if (mounted) BotToast.showText(text: "音频详情加载失败");
-                      }
-                    },
+                    onLongPress: () => _onLongPressMusic(item),
                   ),
                 )));
       },
@@ -648,7 +671,10 @@ class SearchViewState extends State<SearchView> {
       hintText: "搜索 B 站歌曲、UP 主",
       onSearch: () => _searchHandler(true),
       onInput: _onInputChange,
-      onClose: () => Navigator.of(context).pop(),
+      onClose: () {
+        _playRequest++;
+        Navigator.of(context).pop();
+      },
       body: buildBody(context),
       floatingActionButton: const PlayerView(cancelMargin: true),
     );

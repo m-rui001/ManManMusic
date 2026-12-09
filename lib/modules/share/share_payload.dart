@@ -152,14 +152,18 @@ class SharePayload {
   /// 从编码还原
   static SharePayload? decode(String code) {
     try {
-      var normalized = code.replaceAll("-", "+").replaceAll("_", "/");
-      while (normalized.length % 4 != 0) {
-        normalized += "=";
+      final json =
+          jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(code))));
+      if (json is! Map<String, dynamic>) return null;
+      final type = json["t"];
+      if (type is! String || SharePayloadType.tryParse(type) == null) {
+        return null;
       }
-      final raw = utf8.decode(base64Decode(normalized));
-      final json = jsonDecode(raw);
-      if (json is! Map) return null;
-      return SharePayload.fromJson(Map<String, dynamic>.from(json));
+      final payload = SharePayload.fromJson(json);
+      if (payload.type == SharePayloadType.party) {
+        return payload.roomId.trim().isEmpty ? null : payload;
+      }
+      return payload.musicId.trim().isEmpty ? null : payload;
     } catch (_) {
       return null;
     }
@@ -212,19 +216,18 @@ SharePayload? parseManmanShareText(String text) {
   final link = extractManmanLink(text);
   if (link == null) return null;
   final uri = Uri.tryParse(link);
-  if (uri == null) return null;
-  final code = uri.queryParameters["d"];
-  if (code == null || code.isEmpty) return null;
-  return SharePayload.decode(code);
+  return uri == null ? null : parseManmanUri(uri);
 }
 
 /// 解析深度链接
 SharePayload? parseManmanUri(Uri uri) {
-  if (uri.scheme != manmanScheme) return null;
-  if (uri.host != "play" && uri.pathSegments.isNotEmpty == false) {
-    // 仍尝试从 query 里取
+  if (uri.scheme != manmanScheme || uri.host != "play") return null;
+  try {
+    final code = uri.queryParameters["d"];
+    return code == null || code.isEmpty ? null : SharePayload.decode(code);
+  } on FormatException {
+    return null;
+  } on ArgumentError {
+    return null;
   }
-  final code = uri.queryParameters["d"];
-  if (code == null || code.isEmpty) return null;
-  return SharePayload.decode(code);
 }

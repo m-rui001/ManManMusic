@@ -64,13 +64,15 @@ collectToMusicOrder({required context, required musicList, onConfirm}) async {
   if (onConfirm != null) onConfirm();
 }
 
-Future<List<MusicItem>> findMusicFromNotLocalOrders({required String param}) async {
+Future<List<MusicItem>> findMusicFromNotLocalOrders(
+    {required String param}) async {
   final DBOrder db = DBOrder();
   final dbMusics = await db.queryByParam(TableName.myMusic, param);
   return dbMusics.map((e) => row2MusicItem(dbRow: e)).toList();
 }
 
-Future<List<MusicItem>> findMusicFromLocalOrders({required String param}) async {
+Future<List<MusicItem>> findMusicFromLocalOrders(
+    {required String param}) async {
   final DBOrder db = DBOrder();
   final dbMusics = await db.queryByParam(TableName.musicLocal, param);
   return dbMusics.map((e) => row2MusicItem(dbRow: e)).toList();
@@ -89,9 +91,11 @@ Future<List<MusicItem>> getUpdatedMusicList({required String tabName}) async {
 
     if (dbMusics.isNotEmpty) {
       for (int index = 0; index < len; index++) {
-        final isLast = dbMusics[index]["playId"] == dbMusics.last["playId"];
-        final prev = index > 0 ? dbMusics[index - 1]["playId"] : dbMusics.last["playId"];
-        final next = isLast ? dbMusics.first["playId"] : dbMusics[index + 1]["playId"];
+        final isLast = index == len - 1;
+        final prev =
+            index > 0 ? dbMusics[index - 1]["playId"] : dbMusics.last["playId"];
+        final next =
+            isLast ? dbMusics.first["playId"] : dbMusics[index + 1]["playId"];
         final mPrev = "${dbMusics[index]["prev"] ?? ""}";
         final mNext = "${dbMusics[index]["next"] ?? ""}";
 
@@ -107,6 +111,8 @@ Future<List<MusicItem>> getUpdatedMusicList({required String tabName}) async {
           newMusicList.add(newM);
           pending.add({
             "mid": newM.id,
+            "playId": newM.playId,
+            "localPath": newM.localPath,
             "prev": newM.prev,
             "next": newM.next,
             "isFirst": newM.isFirst,

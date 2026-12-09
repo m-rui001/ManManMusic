@@ -9,13 +9,17 @@ import "package:bobomusic/modules/party/party_pick_page.dart";
 import "package:bobomusic/modules/party/party_page.dart";
 import "package:bobomusic/modules/party/party_roster.dart";
 import "package:bobomusic/modules/party/party_tone.dart";
+import "package:bobomusic/modules/player/model.dart";
+import "package:bobomusic/modules/player/source.dart";
 import "package:bobomusic/modules/setting/pages/guide_page.dart";
 import "package:bobomusic/modules/setting/pages/theme_color_setting.dart";
 import "package:bobomusic/modules/setting/playback_prefs.dart";
 import "package:bobomusic/utils/get_cache_color.dart";
 import "package:bobomusic/utils/update_version.dart";
+import "package:bot_toast/bot_toast.dart";
 import "package:flutter/material.dart";
 import "package:flutter_svg/svg.dart";
+import "package:provider/provider.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
 final db = DBOrder();
@@ -35,11 +39,15 @@ class SettingViewState extends State<SettingView>
   final _scroll = ScrollController();
   bool _autoOnline = true;
   int _rosterCount = 0;
+  int? _audioCacheSize;
+  bool _readingAudioCache = true;
+  bool _clearingAudioCache = false;
 
   @override
   void initState() {
     super.initState();
     _refreshRoster();
+    _loadAudioCacheSize();
     PartyRoster.isAutoOnline().then((v) {
       if (mounted) setState(() => _autoOnline = v);
     });
@@ -57,11 +65,53 @@ class SettingViewState extends State<SettingView>
     setState(() => _rosterCount = PartyRoster.instance.length);
   }
 
+  Future<void> _loadAudioCacheSize() async {
+    int? size;
+    try {
+      size = await audioCacheBytes();
+    } catch (_) {
+      // A cache scan can fail if temporary storage is unavailable.
+    }
+    if (!mounted) return;
+    setState(() {
+      _audioCacheSize = size;
+      _readingAudioCache = false;
+    });
+  }
+
+  Future<void> _clearAudioCache() async {
+    if (_readingAudioCache || _clearingAudioCache) return;
+    final player = context.read<PlayerModel>();
+    final current = player.current;
+    final keepKeys = {
+      if (current != null) music2cacheKey(current),
+      ...player.playerList.map(music2cacheKey),
+      ...player.collectionQueue.map(music2cacheKey),
+    };
+    setState(() => _clearingAudioCache = true);
+    try {
+      final freed = await clearUnusedAudioCache(keepKeys: keepKeys);
+      if (mounted) BotToast.showText(text: "已清理 ${_formatCacheSize(freed)}");
+    } catch (_) {
+      if (mounted) BotToast.showText(text: "清理音频缓存失败，稍后再试");
+    } finally {
+      await _loadAudioCacheSize();
+      if (mounted) setState(() => _clearingAudioCache = false);
+    }
+  }
+
+  String _formatCacheSize(int bytes) {
+    if (bytes < 1024) return "$bytes B";
+    if (bytes < 1024 * 1024) return "${(bytes / 1024).toStringAsFixed(1)} KiB";
+    return "${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB";
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final colors = Theme.of(context).colorScheme;
     final primaryColor = colors.primary;
+    final audioCacheSize = _audioCacheSize;
 
     return Scaffold(
         body: SafeArea(
@@ -161,6 +211,55 @@ class SettingViewState extends State<SettingView>
                                 if (mounted) setState(() {});
                               },
                             ),
+                          ),
+                          SettingItem(
+                            leadingIcon: Icons.format_size_rounded,
+                            customTitle: ListenableBuilder(
+                              listenable: PlaybackPrefs.instance,
+                              builder: (context, _) {
+                                final prefs = PlaybackPrefs.instance;
+                                final size = prefs.lyricFontSize;
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Expanded(child: Text("歌词字号")),
+                                        Text(size.toStringAsFixed(0)),
+                                      ],
+                                    ),
+                                    Slider(
+                                      min: PlaybackPrefs.minLyricFontSize,
+                                      max: PlaybackPrefs.maxLyricFontSize,
+                                      divisions: 16,
+                                      value: size,
+                                      label: size.toStringAsFixed(0),
+                                      onChanged: prefs.setLyricFontSize,
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                          ),
+                          SettingItem(
+                            leadingIcon: Icons.delete_sweep_outlined,
+                            title: "清理未使用的音频缓存",
+                            subtitle: _readingAudioCache
+                                ? "正在计算音频缓存大小"
+                                : audioCacheSize == null
+                                    ? "无法读取音频缓存大小"
+                                    : "音频缓存 ${_formatCacheSize(audioCacheSize)}",
+                            trailing: _clearingAudioCache
+                                ? const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
+                                  )
+                                : null,
+                            onTap: _readingAudioCache || _clearingAudioCache
+                                ? null
+                                : _clearAudioCache,
                           ),
                         ],
                       ),

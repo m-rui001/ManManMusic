@@ -10,8 +10,11 @@ enum SearchType {
   final String value;
   final String name;
 
-  static SearchType getByValue(String value) {
-    return values.firstWhere((element) => element.value == value);
+  static SearchType getByValue(String? value) {
+    return values.firstWhere(
+      (element) => element.value == value,
+      orElse: () => music,
+    );
   }
 }
 
@@ -26,8 +29,11 @@ enum OriginType {
   final String value;
   final String name;
 
-  static OriginType getByValue(String value) {
-    return values.firstWhere((element) => element.value == value);
+  static OriginType getByValue(String? value) {
+    return values.firstWhere(
+      (element) => element.value == value,
+      orElse: () => bili,
+    );
   }
 }
 
@@ -173,23 +179,28 @@ class MusicItem {
     this.isLast = isLast ?? "";
   }
 
-  factory MusicItem.fromJson(Map<String, dynamic> json) {
+  factory MusicItem.fromJson(Map<String, dynamic>? json) {
+    String? text(String key) {
+      final value = json?[key];
+      return value is String ? value : null;
+    }
+
     return MusicItem(
-      id: json["id"],
-      cover: json["cover"],
-      name: json["name"],
-      collectionName: json["collectionName"] as String? ?? "",
-      duration: json["duration"],
-      author: json["author"],
-      playId: json["playId"],
-      lyric: json["lyric"],
-      origin: OriginType.getByValue(json["origin"]),
-      orderName: json["orderName"],
-      localPath: json["localPath"],
-      prev: json["prev"],
-      next: json["next"],
-      isFirst: json["isFirst"],
-      isLast: json["isLast"],
+      id: text("id") ?? "",
+      cover: text("cover") ?? "",
+      name: text("name") ?? "",
+      collectionName: text("collectionName") ?? "",
+      duration: json?["duration"] is int ? json!["duration"] as int : 0,
+      author: text("author") ?? "",
+      playId: text("playId"),
+      lyric: text("lyric"),
+      origin: OriginType.getByValue(text("origin")),
+      orderName: text("orderName"),
+      localPath: text("localPath"),
+      prev: text("prev"),
+      next: text("next"),
+      isFirst: text("isFirst"),
+      isLast: text("isLast"),
     );
   }
 

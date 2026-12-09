@@ -24,6 +24,12 @@ final _storageKeyPosition = CacheKey.playerPosition;
 
 class BBPlayer {
   Timer? _timer;
+  Future<SharedPreferences>? _prefsFuture;
+  bool _disposed = false;
+  bool _wasCompleted = false;
+  bool _stepping = false;
+  int _pendingStepOffset = 0;
+  DateTime? _lastCacheTrim;
   bool isLoading = false;
   final List<StreamSubscription?> _subscriptions = [];
 
@@ -39,20 +45,21 @@ class BBPlayer {
   List<MusicItem> collectionQueue = const [];
   PlaybackSourceKey? _loadedTrack;
   String sourceDescription = "";
+  String? lastError;
   PlayerMode playerMode = PlayerMode.listLoop;
   bool _stopAfterCurrent = false;
 
   /// 开始播放时的回调（用于记录历史播放）
   void Function(MusicItem music)? onPlayRecord;
 
-  late AutoCloseMusic autoClose;
+  late AutoCloseMusic autoClose = AutoCloseMusic(onPause: pause);
 
   Future<void> init() async {
-    autoClose = AutoCloseMusic(onPause: () {
-      pause();
-    });
     _subscriptions.add(audio.playerStateStream.listen((state) {
-      if (state.processingState == ProcessingState.completed && state.playing) {
+      if (state.processingState != ProcessingState.completed) {
+        _wasCompleted = false;
+      } else if (!_wasCompleted && !isLoading && _loadedTrack != null) {
+        _wasCompleted = true;
         unawaited(_completeTrack());
       }
     }));
@@ -60,7 +67,7 @@ class BBPlayer {
     var t = DateTime.now();
     _subscriptions.add(audio.positionStream.listen((event) {
       var n = DateTime.now();
-      if (t.add(const Duration(seconds: 1)).isBefore(n)) {
+      if (n.difference(t) >= const Duration(seconds: 5)) {
         _cachePosition();
         t = n;
       }
@@ -69,7 +76,10 @@ class BBPlayer {
   }
 
   void dispose() {
+    _disposed = true;
     _loadRequest++;
+    _pendingStepOffset = 0;
+    _prefsFuture = null;
     for (var sub in _subscriptions) {
       sub?.cancel();
     }
@@ -80,11 +90,24 @@ class BBPlayer {
 
   final _shuffleHistory = <MusicItem>[];
 
-  Future<void> play({MusicItem? music, List<MusicItem>? collection}) =>
-      _selectTrack(music: music, collection: collection);
+  void clearError() {
+    if (lastError == null) return;
+    lastError = null;
+    eventBus.fire(RefreshPlayerCard());
+  }
 
-  Future<void> playHistory(MusicItem music) =>
-      _selectTrack(music: music, collection: [music], stopAfterCurrent: true);
+  Future<void> play({MusicItem? music, List<MusicItem>? collection}) {
+    clearError();
+    if (music != null) _pendingStepOffset = 0;
+    return _selectTrack(music: music, collection: collection);
+  }
+
+  Future<void> playHistory(MusicItem music) {
+    clearError();
+    _pendingStepOffset = 0;
+    return _selectTrack(
+        music: music, collection: [music], stopAfterCurrent: true);
+  }
 
   Future<void> _selectTrack(
       {MusicItem? music,
@@ -93,21 +116,26 @@ class BBPlayer {
       bool stopAfterCurrent = false}) async {
     final selected =
         music ?? current ?? (playerList.isEmpty ? null : playerList.first);
-    if (selected == null) return;
+    if (_disposed || selected == null) return;
 
+    var request = _loadRequest;
     try {
       final previous = current;
       final sameEntry = previous != null &&
           playbackSourceKey(previous) == playbackSourceKey(selected) &&
           previous.orderName == selected.orderName &&
           previous.playId == selected.playId;
-      if (!sameEntry || _loadedTrack != playbackSourceKey(selected)) {
+      if (isLoading ||
+          !sameEntry ||
+          _loadedTrack != playbackSourceKey(selected)) {
+        request++;
         await _play(music: selected);
       } else if (isPlaying) {
-        await audio.pause();
+        await pause();
       } else {
         await _play();
       }
+      if (request != _loadRequest) return;
       if (!queueStep && (!sameEntry || collection != null)) {
         _shuffleHistory.clear();
       }
@@ -125,7 +153,9 @@ class BBPlayer {
     } on PlayerInterruptedException {
       return;
     } catch (error) {
-      BotToast.showText(text: "播放失败：$error");
+      if (request == _loadRequest) _reportPlaybackError(error);
+    } finally {
+      if (!queueStep && request == _loadRequest) await _drainPendingSteps();
     }
   }
 
@@ -135,39 +165,50 @@ class BBPlayer {
     required Duration Function(Duration?) position,
     required bool Function() isCurrent,
   }) async {
+    _pendingStepOffset = 0;
+    if (_disposed || !isCurrent()) return;
     if (music == null) {
-      if (isCurrent()) await audio.pause();
+      await audio.pause();
       return;
     }
-    if (!isCurrent()) return;
     _stopAfterCurrent = false;
-    final changed = _loadedTrack != playbackSourceKey(music);
-    if (changed) {
-      await _load(music, isCurrent: isCurrent);
-      if (!isCurrent()) return;
-      collectionQueue = const [];
-      _shuffleHistory.clear();
-      eventBus.fire(RefreshPlayerCard());
+    final changed = isLoading || _loadedTrack != playbackSourceKey(music);
+    final request = _loadRequest + (changed ? 1 : 0);
+    try {
+      if (changed) {
+        await _load(music, isCurrent: isCurrent);
+        if (request != _loadRequest || !isCurrent()) return;
+        collectionQueue = const [];
+        _shuffleHistory.clear();
+        eventBus.fire(RefreshPlayerCard());
+      }
+      if (!playing && audio.playing) await audio.pause();
+      final target = position(audio.duration);
+      if (changed || (audio.position - target).abs().inMilliseconds > 900) {
+        await _seek(target);
+      }
+      if (request == _loadRequest && isCurrent() && playing && !audio.playing) {
+        _startPlayback();
+      }
+    } finally {
+      if (request == _loadRequest && isCurrent()) await _drainPendingSteps();
     }
-    if (!isCurrent()) return;
-    if (!playing && audio.playing) await audio.pause();
-    final target = position(audio.duration);
-    if (changed || (audio.position - target).abs().inMilliseconds > 900) {
-      await audio.seek(target);
-    }
-    if (isCurrent() && playing && !audio.playing) _startPlayback();
   }
 
   Future<void> resume() async {
+    clearError();
     final music = current;
-    if (music == null || audio.playing) return;
+    if (_disposed || music == null || audio.playing || isLoading) return;
+    final needsLoad = _loadedTrack != playbackSourceKey(music);
+    final request = _loadRequest + (needsLoad ? 1 : 0);
     try {
-      await _play(
-          music: _loadedTrack == playbackSourceKey(music) ? null : music);
+      await _play(music: needsLoad ? music : null);
     } on PlayerInterruptedException {
       return;
     } catch (error) {
-      BotToast.showText(text: "播放失败：$error");
+      if (request == _loadRequest) _reportPlaybackError(error);
+    } finally {
+      if (request == _loadRequest) await _drainPendingSteps();
     }
   }
 
@@ -175,6 +216,7 @@ class BBPlayer {
   Future<void> pause() async {
     await audio.pause();
     _updateLocalStorage();
+    await _cachePosition();
   }
 
   Future<bool> setLyrics(MusicItem music, String lyrics) async {
@@ -190,15 +232,24 @@ class BBPlayer {
   }
 
   Future<void> seek(Duration position) async {
-    await audio.seek(position);
+    await _seek(position);
     await _cachePosition();
+  }
+
+  Future<void> _seek(Duration position) async {
+    await audio.seek(position);
+    if (audio.processingState != ProcessingState.completed) {
+      _wasCompleted = false;
+    }
   }
 
   /// 「上一首」在播放超过 3 秒时先回到本曲开头。
   ///
   /// 听了一半想重听，不该被扔去上一首；连按两次才是真的切歌。
   Future<void> prev() async {
-    if (PlaybackPrefs.instance.restartOnPrevious &&
+    if (!isLoading &&
+        !_stepping &&
+        PlaybackPrefs.instance.restartOnPrevious &&
         current != null &&
         audio.position > const Duration(seconds: 3)) {
       await seek(Duration.zero);
@@ -212,7 +263,7 @@ class BBPlayer {
   bool _advancing = false;
 
   Future<void> _completeTrack() async {
-    if (_advancing) return;
+    if (_advancing || _disposed) return;
     _advancing = true;
     try {
       if (_stopAfterCurrent ||
@@ -231,11 +282,34 @@ class BBPlayer {
   }
 
   Future<void> _step(int offset, {bool completed = false}) async {
+    if (_disposed) return;
+    if (isLoading || _stepping) {
+      if (!completed) _pendingStepOffset += offset;
+      return;
+    }
+    _stepping = true;
+    try {
+      await _stepQueue(offset, completed: completed);
+    } finally {
+      _stepping = false;
+      await _drainPendingSteps();
+    }
+  }
+
+  Future<void> _drainPendingSteps() async {
+    if (_disposed || isLoading || _stepping || _pendingStepOffset == 0) return;
+    final delta = _pendingStepOffset;
+    _pendingStepOffset = 0;
+    await _step(playerMode == PlayerMode.random ? delta.sign : delta);
+  }
+
+  Future<void> _stepQueue(int offset, {required bool completed}) async {
     final music = current;
-    if (music == null || isLoading) return;
+    if (music == null) return;
+    final request = _loadRequest;
     if (completed && playerMode == PlayerMode.signalLoop) {
-      await audio.seek(Duration.zero);
-      _startPlayback();
+      await _seek(Duration.zero);
+      if (request == _loadRequest) _startPlayback();
       return;
     }
 
@@ -250,12 +324,12 @@ class BBPlayer {
     } else {
       queue = const [];
     }
-    if (!identical(current, music)) return;
+    if (request != _loadRequest || !identical(current, music)) return;
     if (queue.isEmpty) {
       if (completed) {
         await pause();
       } else if (offset < 0) {
-        await audio.seek(Duration.zero);
+        await _seek(Duration.zero);
       }
       return;
     }
@@ -277,7 +351,9 @@ class BBPlayer {
         nextQueueIndex(
           length: queue.length,
           current: index,
-          offset: offset,
+          offset: offset.abs() > 1 && playerMode == PlayerMode.listOrder
+              ? offset.clamp(-index, queue.length - 1 - index)
+              : offset,
           mode: playerMode,
         );
     if (nextIndex == null) {
@@ -285,8 +361,8 @@ class BBPlayer {
       return;
     }
     if (nextIndex == index) {
-      await audio.seek(Duration.zero);
-      _startPlayback();
+      await _seek(Duration.zero);
+      if (request == _loadRequest) _startPlayback();
     } else {
       final next = queue[nextIndex];
       await _selectTrack(music: next, queueStep: true);
@@ -333,7 +409,7 @@ class BBPlayer {
       _mutateWaitList(() async {
         if (playerList.length + musics.length > 1000) {
           BotToast.showText(text: "待播放列表最多可加入 1000 首");
-          return;
+          return false;
         }
         await db.insertAll(TableName.musicWaitPlay, [
           for (final music in musics)
@@ -344,7 +420,65 @@ class BBPlayer {
             )),
         ]);
         if (showToast == true) BotToast.showText(text: "已添加到待播放列表");
+        return true;
       });
+
+  Future<void> insertNext(MusicItem music) => _mutateWaitList(() async {
+        if (playerList.length >= 1000) {
+          BotToast.showText(text: "待播放列表最多可加入 1000 首");
+          return false;
+        }
+        final index = queueEntryIndex(playerList, current) + 1;
+        final ordered = [...playerList];
+        ordered.insert(
+          index,
+          music.copyWith(playId: uuid.v4(), orderName: TableName.musicWaitPlay),
+        );
+        await _writeWaitList(ordered);
+        return true;
+      });
+
+  Future<void> reorderPlayerList(int oldIndex, int newIndex) =>
+      _mutateWaitList(() async {
+        final length = playerList.length;
+        if (oldIndex == newIndex ||
+            oldIndex < 0 ||
+            oldIndex >= length ||
+            newIndex < 0 ||
+            newIndex >= length) {
+          return false;
+        }
+        final ordered = [...playerList];
+        ordered.insert(newIndex, ordered.removeAt(oldIndex));
+        await _writeWaitList(ordered);
+        return true;
+      });
+
+  Future<void> _writeWaitList(List<MusicItem> ordered) async {
+    final playing = current;
+    final previousIndex = queueEntryIndex(playerList, playing);
+    final previous = previousIndex < 0 ? null : playerList[previousIndex];
+    final entries = [
+      for (final item in ordered)
+        item.playId.isEmpty ? item.copyWith(playId: uuid.v4()) : item,
+    ];
+    final database = await db.database;
+    await database.transaction((transaction) async {
+      await transaction.delete(TableName.musicWaitPlay);
+      final batch = transaction.batch();
+      for (final item in entries) {
+        batch.insert(TableName.musicWaitPlay, musicItem2Row(music: item));
+      }
+      await batch.commit(noResult: true);
+    });
+    if (previous != null && playing != null && identical(current, playing)) {
+      final index = ordered.indexOf(previous);
+      if (entries[index].playId != playing.playId) {
+        playing.playId = entries[index].playId;
+        _updateLocalStorage();
+      }
+    }
+  }
 
   Future<void> removePlayerList(List<MusicItem> musics) =>
       _mutateWaitList(() async {
@@ -357,17 +491,18 @@ class BBPlayer {
           }
           await batch.commit(noResult: true);
         });
+        return true;
       });
 
   Future<void> clearPlayerList() => _mutateWaitList(() async {
         await db.deleteAll(TableName.musicWaitPlay);
+        return true;
       });
 
-  Future<void> _mutateWaitList(Future<void> Function() action) {
+  Future<void> _mutateWaitList(Future<bool> Function() action) {
     _waitListMutation = _waitListMutation.then((_) async {
       try {
-        await action();
-        await _readWaitList();
+        if (await action()) await _readWaitList();
       } catch (_) {
         BotToast.showText(text: "待播放列表更新失败");
       }
@@ -390,7 +525,10 @@ class BBPlayer {
 
   Future<void> _load(MusicItem music, {bool Function()? isCurrent}) async {
     final request = ++_loadRequest;
-    bool canLoad() => request == _loadRequest && (isCurrent?.call() ?? true);
+    bool canLoad() =>
+        !_disposed && request == _loadRequest && (isCurrent?.call() ?? true);
+    clearError();
+    _wasCompleted = false;
     isLoading = true;
     try {
       if (!canLoad()) throw PlayerInterruptedException("歌曲已切换");
@@ -422,29 +560,68 @@ class BBPlayer {
   }
 
   Future<void> _play({MusicItem? music, bool isPlay = true}) async {
+    final request = _loadRequest + (music == null ? 0 : 1);
     if (music != null) await _load(music);
     if (isPlay) {
       if (music != null) unawaited(_cachePosition());
       if (audio.processingState == ProcessingState.completed) {
-        await audio.seek(Duration.zero);
+        await _seek(Duration.zero);
       }
-      _startPlayback();
+      if (request == _loadRequest) _startPlayback();
     }
   }
 
   void _startPlayback() {
-    unawaited(audio.play().catchError((Object error) {
-      BotToast.showText(text: "播放失败：$error");
-    }));
     final music = current;
-    if (music != null) onPlayRecord?.call(music);
+    final request = _loadRequest;
+    unawaited(audio.play().then((_) {
+      if (!_disposed && music != null && identical(current, music)) {
+        onPlayRecord?.call(music);
+      }
+    }, onError: (Object error) {
+      if (!_disposed && request == _loadRequest && identical(current, music)) {
+        _reportPlaybackError(error);
+      }
+    }));
+    final now = DateTime.now();
+    final lastTrim = _lastCacheTrim;
+    if (lastTrim == null ||
+        now.difference(lastTrim) >= const Duration(minutes: 5)) {
+      _lastCacheTrim = now;
+      unawaited(trimAudioCache(keepKeys: {
+        if (music != null) music2cacheKey(music),
+        ...playerList.map(music2cacheKey),
+        ...collectionQueue.map(music2cacheKey),
+      }));
+    }
+  }
+
+  void _reportPlaybackError(Object error) {
+    lastError = error.toString();
+    eventBus.fire(RefreshPlayerCard());
+    BotToast.showText(text: "播放失败：$error");
+  }
+
+  Future<SharedPreferences> _preferences() async {
+    final pending = _prefsFuture ??= SharedPreferences.getInstance();
+    try {
+      return await pending;
+    } catch (_) {
+      if (identical(_prefsFuture, pending)) _prefsFuture = null;
+      rethrow;
+    }
   }
 
   // 缓存播放进度
   Future<void> _cachePosition() async {
-    if (_loadedTrack == null || PartyService.instance.isGuest) return;
-    final localStorage = await SharedPreferences.getInstance();
-    localStorage.setInt(
+    if (_disposed || _loadedTrack == null || PartyService.instance.isGuest) {
+      return;
+    }
+    final localStorage = await _preferences();
+    if (_disposed || _loadedTrack == null || PartyService.instance.isGuest) {
+      return;
+    }
+    await localStorage.setInt(
       _storageKeyPosition,
       audio.position.inMilliseconds,
     );
@@ -452,10 +629,11 @@ class BBPlayer {
 
   // 更新缓存
   void _updateLocalStorage() {
-    if (PartyService.instance.isGuest) return;
+    if (_disposed || PartyService.instance.isGuest) return;
     _timer?.cancel();
-    _timer = Timer(const Duration(microseconds: 500), () async {
-      final localStorage = await SharedPreferences.getInstance();
+    _timer = Timer(const Duration(milliseconds: 500), () async {
+      final localStorage = await _preferences();
+      if (_disposed || PartyService.instance.isGuest) return;
       final music = current;
       await localStorage.setString(
           _storageKeyCurrent,
@@ -477,7 +655,7 @@ class BBPlayer {
 
   // 读取缓存
   Future<void> _initLocalStorage() async {
-    final localStorage = await SharedPreferences.getInstance();
+    final localStorage = await _preferences();
     final savedPosition = localStorage.getInt(_storageKeyPosition) ?? 0;
     final mode =
         int.tryParse(localStorage.getString(_storageKeyPlayerMode) ?? "");
@@ -518,11 +696,13 @@ class BBPlayer {
       current = saved;
       await _play(music: saved, isPlay: false);
       if (savedPosition > 0 && identical(current, saved)) {
-        await audio.seek(Duration(milliseconds: savedPosition));
+        await _seek(Duration(milliseconds: savedPosition));
       }
       eventBus.fire(RefreshPlayerCard());
     } catch (_) {
       // The saved track can be retried from the player.
+    } finally {
+      await _drainPendingSteps();
     }
   }
 }

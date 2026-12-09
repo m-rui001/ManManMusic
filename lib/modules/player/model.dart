@@ -26,6 +26,11 @@ class PlayerModel extends ChangeNotifier {
   }
 
   bool get isLoading => _playerHandler?.player.isLoading ?? false;
+  String? get lastError => _playerHandler?.player.lastError;
+
+  void clearError() {
+    _playerHandler?.player.clearError();
+  }
 
   /// 当前播放进度
   Duration get currentPosition => _audio?.position ?? Duration.zero;
@@ -146,6 +151,16 @@ class PlayerModel extends ChangeNotifier {
   // 添加到待播放列表中
   Future<void> addPlayerList(List<MusicItem> musics, {bool? showToast}) async {
     await _playerHandler?.player.addPlayerList(musics, showToast: showToast);
+    notifyListeners();
+  }
+
+  Future<void> insertNext(MusicItem music) async {
+    await _playerHandler?.player.insertNext(music);
+    notifyListeners();
+  }
+
+  Future<void> reorderPlayerList(int oldIndex, int newIndex) async {
+    await _playerHandler?.player.reorderPlayerList(oldIndex, newIndex);
     notifyListeners();
   }
 

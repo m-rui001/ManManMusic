@@ -9,8 +9,8 @@ import "package:just_audio/just_audio.dart";
 import "package:bobomusic/origin_sdk/origin_types.dart";
 
 class AudioPlayerHandler extends BaseAudioHandler {
-  final BBPlayer player = BBPlayer();
-  late PlaybackEvent _audioEvent;
+  final BBPlayer player;
+  PlaybackEvent? _audioEvent;
   final List<StreamSubscription?> _subscriptions = [];
 
   double get _speed => player.audio.speed;
@@ -21,19 +21,19 @@ class AudioPlayerHandler extends BaseAudioHandler {
     _updateMediaItem();
   }
 
-  AudioPlayerHandler() {
-    _subscriptions.add(player.audio.playbackEventStream.listen((event) {
+  AudioPlayerHandler({BBPlayer? player}) : player = player ?? BBPlayer() {
+    _subscriptions.add(this.player.audio.playbackEventStream.listen((event) {
       _audioEvent = event;
     }));
-    _subscriptions.add(player.audio.playerStateStream.listen((state) {
+    _subscriptions.add(this.player.audio.playerStateStream.listen((state) {
       _updateMediaItem();
       _broadcastState();
     }));
     _updateMediaItem();
-    _subscriptions.add(player.audio.positionStream.listen((position) {
+    _subscriptions.add(this.player.audio.positionStream.listen((position) {
       _updatePosition();
     }));
-    _subscriptions.add(player.audio.durationStream.listen((duration) {
+    _subscriptions.add(this.player.audio.durationStream.listen((duration) {
       if (mediaItem.value != null) {
         mediaItem.add(mediaItem.value!.copyWith(duration: duration));
       }
@@ -45,20 +45,6 @@ class AudioPlayerHandler extends BaseAudioHandler {
       sub?.cancel();
     }
     player.dispose();
-  }
-
-  @override
-  Future<void> customAction(String name, [Map<String, dynamic>? extras]) async {
-    print("🎮 收到自定义操作: $name, 参数: $extras");
-
-    switch (name) {
-      case "toggle_lyrics":
-        // 切换歌词显示状态
-        print("🎮 收到自定义操作: toggle_lyrics}");
-        break;
-    }
-
-    return super.customAction(name, extras);
   }
 
   /// 一起听里「只能听」的时候，本机控制一律拦掉
@@ -89,7 +75,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   @override
   Future<void> pause() async {
     if (_blocked) return;
-    await player.audio.pause(); // 直接调用播放器暂停
+    await player.pause();
     _updatePosition();
   }
 
@@ -125,7 +111,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   }
 
   void _updatePosition() {
-    _audioEvent = _audioEvent.copyWith(
+    _audioEvent = _audioEvent?.copyWith(
       updatePosition: player.audio.position,
       bufferedPosition: player.audio.bufferedPosition,
       updateTime: DateTime.now(),
@@ -154,6 +140,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
     ];
 
     final processingState = {
+          ProcessingState.idle: AudioProcessingState.idle,
           ProcessingState.loading: AudioProcessingState.loading,
           ProcessingState.buffering: AudioProcessingState.buffering,
           ProcessingState.ready: AudioProcessingState.ready,
@@ -173,7 +160,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
       updatePosition: player.audio.position,
       bufferedPosition: player.audio.bufferedPosition,
       speed: _speed,
-      queueIndex: _audioEvent.currentIndex,
+      queueIndex: _audioEvent?.currentIndex,
     ));
   }
 }

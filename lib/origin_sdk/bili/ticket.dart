@@ -28,7 +28,10 @@ Future<String> getBiliTicket(String? csrf) async {
     "csrf": csrf ?? "",
   };
 
-  final dio = Dio();
+  final dio = Dio(BaseOptions(
+    connectTimeout: const Duration(seconds: 10),
+    receiveTimeout: const Duration(seconds: 10),
+  ));
   final response = await dio.post(
     url,
     queryParameters: params,
@@ -40,22 +43,10 @@ Future<String> getBiliTicket(String? csrf) async {
     ),
   );
 
-  if (response.statusCode == null ||
-      response.statusCode! < 200 ||
-      response.statusCode! >= 300) {
-    throw Exception("HTTP error! status: ${response.statusCode}");
-  }
-
-  if (response.data is Map<String, dynamic>) {
-    return response.data["data"]["ticket"] as String;
-  } else if (response.data is String) {
-    final res = jsonDecode(response.data) as Map<String, dynamic>;
-    if (res["code"] == 0) {
-      return res["data"]["ticket"] as String;
-    } else {
-      throw Exception("Bilibili API error! code: ${res["code"]}");
-    }
-  } else {
-    throw Exception("Unexpected response type: ${response.data.runtimeType}");
-  }
+  final body =
+      response.data is String ? jsonDecode(response.data) : response.data;
+  final data = body is Map && body["code"] == 0 ? body["data"] : null;
+  final ticket = data is Map ? data["ticket"] : null;
+  if (ticket is String && ticket.isNotEmpty) return ticket;
+  throw const FormatException("Bilibili ticket missing from response");
 }

@@ -133,7 +133,7 @@ void main() {
     final player = BBPlayer(audio: audio);
     await player.init();
     await player.playHistory(first);
-    await settle();
+    await Future<void>.delayed(const Duration(milliseconds: 550));
     final preferences = await SharedPreferences.getInstance();
     final saved = jsonDecode(preferences.getString(CacheKey.playerCurrent)!);
     expect(saved["stopAfterCurrent"], isTrue);

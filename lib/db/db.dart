@@ -4,26 +4,48 @@ import "package:path/path.dart";
 
 class DBName {
   /// 歌单
-  static String orderName  = "musicOrder";
+  static String orderName = "musicOrder";
 }
 
 class TableName {
   /// 本地
-  static String musicLocal  = "本地";
+  static String musicLocal = "本地";
+
   /// 满满音乐：唯一的主歌单
   ///
   /// 点红心、从 B 站收藏夹导入，全都进这一张表。
   /// 不再区分「我喜欢」和一堆「收藏夹_xxx」。
-  static String myMusic  = "满满音乐";
+  static String myMusic = "满满音乐";
+
   /// 旧版「我喜欢」表名，只在数据库升级时用来迁移
-  static String legacyILike  = "我喜欢";
+  static String legacyILike = "我喜欢";
+
   /// 待播放列表
-  static String musicWaitPlay  = "待播放列表";
+  static String musicWaitPlay = "待播放列表";
 }
+
+const _trackTextColumns = [
+  "mid",
+  "name",
+  "cover",
+  "author",
+  "origin",
+  "playId",
+  "lyric",
+  "localPath",
+  "prev",
+  "next",
+  "orderName",
+  "isFirst",
+  "isLast",
+  "collectionName",
+];
 
 /// 歌单表的建表语句（所有歌单表结构一致）
 String orderTableSql(String tableName) =>
-    "CREATE TABLE IF NOT EXISTS $tableName (id INTEGER PRIMARY KEY AUTOINCREMENT, mid TEXT, name TEXT, cover TEXT, duration INTEGER, author TEXT, origin TEXT, playId TEXT, lyric TEXT, localPath TEXT, prev TEXT, next TEXT, orderName TEXT, isFirst TEXT, isLast TEXT, collectionName TEXT NOT NULL DEFAULT '')";
+    'CREATE TABLE IF NOT EXISTS "$tableName" (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+    "duration INTEGER NOT NULL DEFAULT 0, "
+    "${_trackTextColumns.map((column) => "$column TEXT NOT NULL DEFAULT ''").join(", ")})";
 
 // 基础数据库帮助类
 abstract class BaseDatabaseHelper {
@@ -91,26 +113,25 @@ abstract class BaseDatabaseHelper {
     }
   }
 
-  /// 批量更新（按 mid 定位，一次事务）
-  Future<void> updateAll(String tableName, List<Map<String, dynamic>> rows) async {
+  /// 批量更新（每首歌单独定位，一次事务）
+  Future<void> updateAll(
+      String tableName, List<Map<String, dynamic>> rows) async {
     if (rows.isEmpty) return;
     final db = await database;
     await db.transaction((txn) async {
       final batch = txn.batch();
       for (final row in rows) {
-        batch.update(
-          tableName,
-          row,
-          where: "mid = ?",
-          whereArgs: [row["mid"]],
-        );
+        final match = _trackMatch(tableName, row);
+        if (match == null) continue;
+        batch.update(tableName, row, where: match.where, whereArgs: match.args);
       }
       await batch.commit(noResult: true);
     });
   }
 
   /// 批量写入（一次事务，几百首也不会卡）
-  Future<void> insertAll(String tableName, List<Map<String, dynamic>> rows) async {
+  Future<void> insertAll(
+      String tableName, List<Map<String, dynamic>> rows) async {
     if (rows.isEmpty) return;
     final db = await database;
     await db.transaction((txn) async {
@@ -139,7 +160,8 @@ abstract class BaseDatabaseHelper {
   ///
   /// - [groupBy] 默认 mid：同一首歌只留最早插入的那一条
   /// - [needOrder] 为 false 时按插入顺序（id）返回，适合歌单/待播放这类有先后意义的列表
-  Future<List<Map<String, dynamic>>> queryAll(String tableName, {String? groupBy = "mid", bool? needOrder}) async {
+  Future<List<Map<String, dynamic>>> queryAll(String tableName,
+      {String? groupBy = "mid", bool? needOrder}) async {
     final isOrder = needOrder ?? true;
     final group = switch (groupBy) {
       "mid" => _trackGroup,
@@ -162,10 +184,14 @@ abstract class BaseDatabaseHelper {
     }
   }
 
-  Future<List<Map<String, dynamic>>> queryByParam(String tableName, String param) async {
+  Future<List<Map<String, dynamic>>> queryByParam(
+      String tableName, String param) async {
     try {
       Database db = await database;
-      final literal = param.replaceAll("!", "!!").replaceAll("%", "!%").replaceAll("_", "!_");
+      final literal = param
+          .replaceAll("!", "!!")
+          .replaceAll("%", "!%")
+          .replaceAll("_", "!_");
       final pattern = "%$literal%";
       return await db.rawQuery("""
         SELECT * FROM $tableName
@@ -183,7 +209,8 @@ abstract class BaseDatabaseHelper {
     }
   }
 
-  Future<List<Map<String, dynamic>>> queryRandom({required String tableName, int? limit}) async {
+  Future<List<Map<String, dynamic>>> queryRandom(
+      {required String tableName, int? limit}) async {
     try {
       Database db = await database;
       return await db.query(
@@ -197,61 +224,62 @@ abstract class BaseDatabaseHelper {
     }
   }
 
+  ({String where, List<String> args})? _trackMatch(
+    String tableName,
+    Map<String, dynamic> row,
+  ) {
+    final mid = row["mid"] as String? ?? "";
+    final playId = row["playId"] as String? ?? "";
+    final localPath = row["localPath"] as String? ?? "";
+    if (mid.isNotEmpty) {
+      if (tableName == TableName.musicWaitPlay && playId.isNotEmpty) {
+        return (where: "mid = ? AND playId = ?", args: [mid, playId]);
+      }
+      return (where: "mid = ?", args: [mid]);
+    }
+    const local = "COALESCE(mid, '') = ''";
+    if (playId.isNotEmpty) {
+      return (where: "$local AND playId = ?", args: [playId]);
+    }
+    if (localPath.isNotEmpty) {
+      return (where: "$local AND localPath = ?", args: [localPath]);
+    }
+    return null;
+  }
+
   Future<int> update(String tableName, Map<String, dynamic> row) async {
+    final match = _trackMatch(tableName, row);
+    if (match == null) return 0;
     final db = await database;
-    final playId = row["playId"] as String?;
-    if (playId != null && playId.isNotEmpty) {
-      return db.update(tableName, row, where: "playId = ?", whereArgs: [playId]);
-    }
-    final mid = row["mid"] as String?;
-    final path = row["localPath"] as String?;
-    final hasMid = mid != null && mid.isNotEmpty;
-    if (!hasMid && (path == null || path.isEmpty)) return 0;
-    return db.update(
-      tableName,
-      row,
-      where: "COALESCE(playId, '') = '' AND origin = ? AND ${hasMid ? 'mid' : 'localPath'} = ?",
-      whereArgs: [row["origin"], hasMid ? mid : path],
-    );
+    return db.update(tableName, row, where: match.where, whereArgs: match.args);
   }
 
-  Future<int> delete(String tableName, String param) async {
-    try {
-      Database db = await database;
-      return await db.delete(
+  Future<int> delete(
+    String tableName,
+    String mid, {
+    String? playId,
+    String? localPath,
+  }) async {
+    final match = _trackMatch(tableName, {
+      "mid": mid,
+      "playId": playId,
+      "localPath": localPath,
+    });
+    if (match == null) return 0;
+    final db = await database;
+    return db.delete(tableName, where: match.where, whereArgs: match.args);
+  }
+
+  Future<int> removeFromOrder(String tableName, MusicItem music) => delete(
         tableName,
-        where: "mid =? OR name=?",
-        whereArgs: [param, param],
+        music.id,
+        playId: music.playId,
+        localPath: music.localPath,
       );
-    } catch (e) {
-      print("Delete error: $e");
-      rethrow;
-    }
-  }
-
-  Future<int> removeFromOrder(String tableName, MusicItem music) async {
-    if (music.id.isNotEmpty) return deleteByMid(tableName, music.id);
-    final db = await database;
-    if (music.playId.isNotEmpty) {
-      return db.delete(tableName, where: "playId = ?", whereArgs: [music.playId]);
-    }
-    if (music.localPath.isEmpty) return 0;
-    return db.delete(tableName,
-        where: "COALESCE(mid, '') = '' AND COALESCE(playId, '') = '' AND origin = ? AND localPath = ?",
-        whereArgs: [music.origin.value, music.localPath]);
-  }
 
   /// 按歌曲 mid 精确删除（只删这一首，不会误删同名歌曲）
-  Future<int> deleteByMid(String tableName, String mid) async {
-    if (mid.isEmpty) return 0;
-    try {
-      Database db = await database;
-      return await db.delete(tableName, where: "mid =?", whereArgs: [mid]);
-    } catch (e) {
-      print("Delete error: $e");
-      rethrow;
-    }
-  }
+  Future<int> deleteByMid(String tableName, String mid) =>
+      delete(tableName, mid);
 
   Future<int> deleteAll(String tableName) async {
     try {
@@ -275,15 +303,17 @@ abstract class BaseDatabaseHelper {
 
 class DBOrder extends BaseDatabaseHelper {
   DBOrder({
-    int version = 5,
+    int version = 6,
   }) : super._internal(DBName.orderName, version);
 
   @override
   Future<void> _onCreate(Database db, int version) async {
     /// 本地
     await db.execute(orderTableSql(TableName.musicLocal));
+
     /// 满满音乐
     await db.execute(orderTableSql(TableName.myMusic));
+
     /// 待播放列表
     await db.execute(orderTableSql(TableName.musicWaitPlay));
   }
@@ -293,7 +323,7 @@ class DBOrder extends BaseDatabaseHelper {
     if (oldVersion < 3) {
       await _migrateToMyMusic(db);
     }
-    if (oldVersion < 4) {
+    if (oldVersion < 6) {
       for (final table in [
         TableName.musicLocal,
         TableName.myMusic,
@@ -306,6 +336,13 @@ class DBOrder extends BaseDatabaseHelper {
             "ALTER TABLE \"$table\" ADD COLUMN collectionName TEXT NOT NULL DEFAULT ''",
           );
         }
+        final assignments = _trackTextColumns
+            .map((column) => "$column = COALESCE($column, '')")
+            .join(", ");
+        final missing =
+            _trackTextColumns.map((column) => "$column IS NULL").join(" OR ");
+        await db.execute('UPDATE "$table" SET $assignments, '
+            'duration = COALESCE(duration, 0) WHERE $missing OR duration IS NULL');
       }
     }
     if (oldVersion < 5) {
@@ -328,7 +365,8 @@ class DBOrder extends BaseDatabaseHelper {
         await txn.update(
           TableName.myMusic,
           {"collectionName": collectionName},
-          where: "mid = ? AND origin = 'bili' AND collectionName = ''",
+          where:
+              "mid = ? AND origin = 'bili' AND COALESCE(collectionName, '') = ''",
           whereArgs: [id],
         );
       }
@@ -353,7 +391,8 @@ class DBOrder extends BaseDatabaseHelper {
     await db.execute(orderTableSql(TableName.myMusic));
 
     if (await _tableExists(db, TableName.legacyILike)) {
-      await _mergeTable(db, from: TableName.legacyILike, into: TableName.myMusic);
+      await _mergeTable(db,
+          from: TableName.legacyILike, into: TableName.myMusic);
       await db.execute('DROP TABLE "${TableName.legacyILike}"');
     }
 
@@ -421,11 +460,17 @@ class DBOrder extends BaseDatabaseHelper {
   }
 }
 
-Map<String, dynamic> musicItem2Row({required MusicItem music, String? prev, String? next, String? isFirst, String? isLast, String? lyric}) {
+Map<String, dynamic> musicItem2Row(
+    {required MusicItem music,
+    String? prev,
+    String? next,
+    String? isFirst,
+    String? isLast,
+    String? lyric}) {
   Map<String, dynamic> musicRow = {
     "mid": music.id,
     "name": music.name,
-    if (music.collectionName.isNotEmpty) "collectionName": music.collectionName,
+    "collectionName": music.collectionName,
     "cover": music.cover,
     "duration": music.duration,
     "author": music.author,
@@ -443,22 +488,28 @@ Map<String, dynamic> musicItem2Row({required MusicItem music, String? prev, Stri
   return musicRow;
 }
 
-MusicItem row2MusicItem({required Map<String, dynamic> dbRow, String? prev, String? next, String? isFirst, String? isLast, String? lyric}) {
+MusicItem row2MusicItem(
+    {required Map<String, dynamic> dbRow,
+    String? prev,
+    String? next,
+    String? isFirst,
+    String? isLast,
+    String? lyric}) {
   return MusicItem(
     id: dbRow["mid"] as String? ?? "",
-    cover: dbRow["cover"] as String,
-    name: dbRow["name"] as String,
+    cover: dbRow["cover"] as String? ?? "",
+    name: dbRow["name"] as String? ?? "",
     collectionName: dbRow["collectionName"] as String? ?? "",
-    duration: dbRow["duration"] as int,
-    author: dbRow["author"] as String,
-    origin: OriginType.getByValue(dbRow["origin"]),
-    orderName: dbRow["orderName"] as String,
-    localPath: dbRow["localPath"] as String,
+    duration: dbRow["duration"] as int? ?? 0,
+    author: dbRow["author"] as String? ?? "",
+    origin: OriginType.getByValue(dbRow["origin"] as String?),
+    orderName: dbRow["orderName"] as String? ?? "",
+    localPath: dbRow["localPath"] as String? ?? "",
     playId: dbRow["playId"] as String? ?? "",
-    lyric: lyric ?? dbRow["lyric"] as String,
-    prev: prev ?? dbRow["prev"] as String,
-    next: next ?? dbRow["next"] as String,
-    isFirst: isFirst ?? dbRow["isFirst"] as String,
-    isLast: isLast ?? dbRow["isLast"] as String,
+    lyric: lyric ?? dbRow["lyric"] as String? ?? "",
+    prev: prev ?? dbRow["prev"] as String? ?? "",
+    next: next ?? dbRow["next"] as String? ?? "",
+    isFirst: isFirst ?? dbRow["isFirst"] as String? ?? "",
+    isLast: isLast ?? dbRow["isLast"] as String? ?? "",
   );
 }

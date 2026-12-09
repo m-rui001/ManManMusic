@@ -7,6 +7,7 @@ import "package:bobomusic/origin_sdk/bili/utils.dart";
 import "package:bobomusic/utils/clear_html_tags.dart";
 import "package:bobomusic/origin_sdk/origin_types.dart";
 import "package:bobomusic/origin_sdk/service.dart";
+import "package:flutter/services.dart";
 import "package:flutter_cache_manager/flutter_cache_manager.dart";
 import "package:just_audio/just_audio.dart";
 import "package:path/path.dart" as path;
@@ -16,8 +17,161 @@ import "package:uuid/uuid.dart";
 final _legacyAudioCache = CacheManager(Config("bbmusicMediaCache"));
 const _cacheLookupTimeout = Duration(seconds: 3);
 const _uuid = Uuid();
+const int defaultAudioCacheMaxBytes = 512 * 1024 * 1024;
 
 String music2cacheKey(MusicItem music) => "${music.origin.value}-${music.id}";
+
+String _encodeCacheKey(String key) => base64Url.encode(utf8.encode(key));
+
+Future<Directory> _audioCacheDirectory() async => Directory(
+    path.join((await getTemporaryDirectory()).path, "manman-streams"));
+
+typedef _CacheFile = ({File file, FileStat stat});
+
+class _CacheGroup {
+  final files = <_CacheFile>[];
+  final directories = <Directory>[];
+
+  int get bytes => files.fold(0, (total, entry) => total + entry.stat.size);
+
+  DateTime get modified {
+    var newest = DateTime.fromMillisecondsSinceEpoch(0);
+    for (final entry in files) {
+      if (entry.stat.modified.isAfter(newest)) newest = entry.stat.modified;
+    }
+    return newest;
+  }
+}
+
+bool _isIncomplete(String filePath) =>
+    const {".part", ".tmp"}.contains(path.extension(filePath).toLowerCase());
+
+final _cacheFileSuffix = RegExp(
+    r"(?:\.(?:m4a|mp3|aac|flac|ogg|opus|wav|webm|m4s))?(?:\.(?:mime|quality))?(?:\.(?:part|tmp))?$",
+    caseSensitive: false);
+
+Stream<FileSystemEntity> _cacheEntries(Directory directory) async* {
+  try {
+    await for (final entry in directory.list(followLinks: false)) {
+      yield entry;
+    }
+  } on FileSystemException {
+    // The temporary directory may disappear or become inaccessible.
+  }
+}
+
+Future<Map<String, _CacheGroup>> _scanAudioCache() async {
+  final Directory root;
+  try {
+    root = await _audioCacheDirectory();
+  } on MissingPluginException {
+    return {};
+  } on PlatformException {
+    return {};
+  } on MissingPlatformDirectoryException {
+    return {};
+  } on FileSystemException {
+    return {};
+  }
+  final groups = <String, _CacheGroup>{};
+
+  Future<void> scan(FileSystemEntity entry, _CacheGroup group) async {
+    if (entry is File) {
+      try {
+        final stat = await entry.stat();
+        if (stat.type == FileSystemEntityType.file) {
+          group.files.add((file: entry, stat: stat));
+        }
+      } on FileSystemException {
+        // An individual file can disappear during a scan.
+      }
+    } else if (entry is Directory) {
+      await for (final child in _cacheEntries(entry)) {
+        await scan(child, group);
+      }
+      group.directories.add(entry);
+    }
+  }
+
+  await for (final entry in _cacheEntries(root)) {
+    if (entry is Link) continue;
+    final name = path.basename(entry.path);
+    final key = entry is File ? name.replaceFirst(_cacheFileSuffix, "") : name;
+    await scan(entry, groups.putIfAbsent(key, _CacheGroup.new));
+  }
+  return groups;
+}
+
+Set<String> _cacheNames(Set<String> keys) =>
+    {...keys, ...keys.map(_encodeCacheKey)};
+
+Future<int> _deleteCacheFiles(Iterable<_CacheFile> entries) async {
+  var freed = 0;
+  for (final entry in entries) {
+    try {
+      await entry.file.delete();
+      freed += entry.stat.size;
+    } on FileSystemException {
+      // The file may already be gone or in use.
+    }
+  }
+  return freed;
+}
+
+Future<void> _deleteEmptyCacheDirectories(_CacheGroup group) async {
+  for (final directory in group.directories) {
+    try {
+      await directory.delete();
+    } on FileSystemException {
+      // A retained or newly written file may still be in this directory.
+    }
+  }
+}
+
+/// Returns the disk footprint of cached tracks and their download files.
+Future<int> audioCacheBytes() async => (await _scanAudioCache())
+    .values
+    .fold<int>(0, (total, group) => total + group.bytes);
+
+/// Clears unretained tracks and removes incomplete files from retained tracks.
+Future<int> clearUnusedAudioCache({Set<String> keepKeys = const {}}) async {
+  final names = _cacheNames(keepKeys);
+  final groups = await _scanAudioCache();
+  var freed = 0;
+  for (final entry in groups.entries) {
+    final group = entry.value;
+    final files = names.contains(entry.key)
+        ? group.files.where(
+            (file) => file.stat.size == 0 || _isIncomplete(file.file.path))
+        : group.files;
+    freed += await _deleteCacheFiles(files);
+    await _deleteEmptyCacheDirectories(group);
+  }
+  return freed;
+}
+
+/// Evicts the oldest unretained tracks until the cache fits the byte budget.
+Future<int> trimAudioCache({
+  int maxBytes = defaultAudioCacheMaxBytes,
+  Set<String> keepKeys = const {},
+}) async {
+  final groups = await _scanAudioCache();
+  final size = groups.values.fold(0, (total, group) => total + group.bytes);
+  if (size <= maxBytes) return 0;
+  final names = _cacheNames(keepKeys);
+  final candidates = groups.entries
+      .where((entry) => !names.contains(entry.key))
+      .map((entry) => (group: entry.value, modified: entry.value.modified))
+      .toList()
+    ..sort((a, b) => a.modified.compareTo(b.modified));
+  var freed = 0;
+  for (final candidate in candidates) {
+    if (size - freed <= maxBytes) break;
+    freed += await _deleteCacheFiles(candidate.group.files);
+    await _deleteEmptyCacheDirectories(candidate.group);
+  }
+  return freed;
+}
 
 typedef PlaybackSourceKey = ({OriginType origin, String id, String localPath});
 
@@ -109,9 +263,9 @@ Stream<AudioCandidate> musicAudioCandidates(MusicItem music) async* {
   final auth = BiliAuth.instance;
   int accountId() => auth.isLogin ? auth.mid : 0;
   final account = accountId();
-  final storage = await getTemporaryDirectory();
-  final key = base64Url.encode(utf8.encode(music2cacheKey(music)));
-  final directory = Directory(path.join(storage.path, "manman-streams", key));
+  final storage = await _audioCacheDirectory();
+  final key = _encodeCacheKey(music2cacheKey(music));
+  final directory = Directory(path.join(storage.path, key));
   final cached = await _cachedTracks(music, directory, account);
 
   MusicUrl? primary;
@@ -175,7 +329,7 @@ Future<List<_CachedTrack>> _cachedTracks(
   try {
     if (await directory.exists()) {
       await for (final entry in directory.list(followLinks: false)) {
-        if (entry is! File) continue;
+        if (entry is! File || _isIncomplete(entry.path)) continue;
         final parts = path.basename(entry.path).split(".");
         if (parts.length != 4 || parts.last != "m4a") continue;
         final scope = int.tryParse(parts.first);
@@ -207,24 +361,31 @@ Future<List<_CachedTrack>> _cachedTracks(
   }
 
   final old = File("${directory.path}.m4a");
-  if (await old.exists()) {
-    final label = await _readLegacyDescription(old);
-    final parts = label.split(" · ");
-    final bitrate = RegExp(r"^约 (\d+) kbps$").firstMatch(parts.last);
-    tracks.add((
-      file: old,
-      format: parts.first,
-      bitrate: (int.tryParse(bitrate?.group(1) ?? "") ?? 0) * 1000,
-      variant: null,
-      description: _cachedDescription(label),
-    ));
+  try {
+    if (await old.exists() && await old.length() > 0) {
+      final label = await _readLegacyDescription(old);
+      final parts = label.split(" · ");
+      final bitrate = RegExp(r"^约 (\d+) kbps$").firstMatch(parts.last);
+      tracks.add((
+        file: old,
+        format: parts.first,
+        bitrate: (int.tryParse(bitrate?.group(1) ?? "") ?? 0) * 1000,
+        variant: null,
+        description: _cachedDescription(label),
+      ));
+    }
+  } on FileSystemException {
+    // The legacy cache can disappear between lookup and playback.
   }
   if (tracks.isEmpty) {
     try {
       final previous =
           await _legacyAudioCache.getFileFromCache(music2cacheKey(music));
       final file = previous?.file;
-      if (file != null && await file.exists()) {
+      if (file != null &&
+          !_isIncomplete(file.path) &&
+          await file.exists() &&
+          await file.length() > 0) {
         tracks.add((
           file: file,
           format: "",

@@ -1,4 +1,5 @@
 import "package:bobomusic/modules/party/party_roster.dart";
+import "package:bobomusic/modules/player/artwork.dart";
 import "package:bobomusic/origin_sdk/bili/auth.dart";
 import "package:bot_toast/bot_toast.dart";
 import "package:flutter/material.dart";
@@ -20,6 +21,7 @@ class _PartyPickPageState extends State<PartyPickPage> {
 
   List<BiliFriend> _all = [];
   bool _loading = true;
+  bool _saving = false;
   String? _error;
 
   /// 本次改动后的目标名单（mid 集合）
@@ -54,27 +56,33 @@ class _PartyPickPageState extends State<PartyPickPage> {
   }
 
   Future<void> _save() async {
-    final addList = <RosterMember>[];
-    for (final f in _all) {
-      if (!_picked.contains(f.mid)) continue;
-      addList.add(
-        RosterMember(mid: f.mid, uname: f.uname, face: f.face),
-      );
-    }
+    if (_loading || _saving) return;
+    setState(() => _saving = true);
+    try {
+      final picked = Set<int>.of(_picked);
+      final addList = <RosterMember>[
+        for (final f in _all)
+          if (picked.contains(f.mid))
+            RosterMember(mid: f.mid, uname: f.uname, face: f.face),
+      ];
 
-    // 只处理「本页关注列表里出现过的人」：
-    // 关注列表只拉了一页，名单里其他人不在本页，不能被误删
-    final visible = _all.map((e) => e.mid).toSet();
-    for (final m in _roster.members.toList()) {
-      if (visible.contains(m.mid) && !_picked.contains(m.mid)) {
-        await _roster.remove(m.mid);
+      // 关注列表只拉了一页，名单里其他人不在本页，不能被误删
+      final visible = _all.map((e) => e.mid).toSet();
+      for (final m in _roster.members.toList()) {
+        if (visible.contains(m.mid) && !picked.contains(m.mid)) {
+          await _roster.remove(m.mid);
+        }
       }
-    }
-    await _roster.addAll(addList);
+      await _roster.addAll(addList);
 
-    if (!mounted) return;
-    BotToast.showText(text: "已更新一起听名单（${_picked.length} 人）");
-    Navigator.of(context).pop(true);
+      if (!mounted) return;
+      BotToast.showText(text: "已更新一起听名单（${picked.length} 人）");
+      Navigator.of(context).pop(true);
+    } catch (_) {
+      if (mounted) BotToast.showText(text: "更新一起听名单失败，稍后再试");
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
@@ -87,7 +95,7 @@ class _PartyPickPageState extends State<PartyPickPage> {
         title: const Text("选择一起听的人", style: TextStyle(fontSize: 16)),
         actions: [
           TextButton(
-            onPressed: _loading ? null : _save,
+            onPressed: _loading || _saving ? null : _save,
             child: Text(
               "完成",
               style: TextStyle(fontSize: 13, color: primaryColor),
@@ -126,7 +134,8 @@ class _PartyPickPageState extends State<PartyPickPage> {
                     ? Center(
                         child: Text(
                           "你在 B 站还没有关注任何人",
-                          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                          style: TextStyle(
+                              fontSize: 12, color: colors.onSurfaceVariant),
                         ),
                       )
                     : ListView.builder(
@@ -184,10 +193,9 @@ class _PartyPickPageState extends State<PartyPickPage> {
                                 children: [
                                   CircleAvatar(
                                     radius: 19,
-                                    backgroundColor: colors.surfaceContainerHigh,
-                                    backgroundImage: f.face.isNotEmpty
-                                        ? NetworkImage(f.face)
-                                        : null,
+                                    backgroundColor:
+                                        colors.surfaceContainerHigh,
+                                    backgroundImage: musicArtwork(f.face),
                                     child: f.face.isEmpty
                                         ? Icon(
                                             Icons.person,
@@ -228,9 +236,8 @@ class _PartyPickPageState extends State<PartyPickPage> {
                                         ? Icons.check_circle
                                         : Icons.radio_button_unchecked,
                                     size: 20,
-                                    color: checked
-                                        ? primaryColor
-                                        : colors.outline,
+                                    color:
+                                        checked ? primaryColor : colors.outline,
                                   ),
                                 ],
                               ),

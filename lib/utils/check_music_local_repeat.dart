@@ -1,23 +1,24 @@
-
-
 import "package:bobomusic/components/custom_dialog/custom_dialog.dart";
 import "package:bobomusic/db/db.dart";
 import "package:bobomusic/origin_sdk/origin_types.dart";
 import "package:flutter/material.dart";
 
-Future checkMusicLocalRepeat(BuildContext context, MusicItem target, VoidCallback callback) async {
+Future checkMusicLocalRepeat(
+    BuildContext context, MusicItem target, VoidCallback callback) async {
   final db = DBOrder();
   final dbMusics = await db.queryAll(TableName.musicLocal);
   MusicItem? repeatMusic;
 
   for (var dbm in dbMusics) {
-    final musicName = (dbm["name"] as String);
+    final musicName = dbm["name"] as String? ?? "";
+    if (musicName.trim().isEmpty || target.name.trim().isEmpty) continue;
     if ((musicName.contains(target.name) || target.name.contains(musicName))) {
       repeatMusic = row2MusicItem(dbRow: dbm);
     }
   }
 
-  if (repeatMusic != null && context.mounted) {
+  if (!context.mounted) return;
+  if (repeatMusic != null) {
     showDialog(
       context: context,
       builder: (BuildContext context) {
@@ -39,7 +40,7 @@ Future checkMusicLocalRepeat(BuildContext context, MusicItem target, VoidCallbac
             }
           },
           onCancel: () {
-            Navigator.of(context).pop();
+            if (context.mounted) Navigator.of(context).pop();
           },
         );
       },

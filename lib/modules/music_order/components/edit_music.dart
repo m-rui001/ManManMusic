@@ -30,18 +30,23 @@ class EditMusicState extends State<EditMusic> {
   @override
   void initState() {
     super.initState();
-    setState(() {
-      _nameController.text = widget.musicItem.name;
-      _authorController.text = widget.musicItem.author;
-      _minuteController.text = "${widget.musicItem.duration ~/ 60}";
-      _secondController.text = "${widget.musicItem.duration % 60}";
-    });
+    _nameController.text = widget.musicItem.name;
+    _authorController.text = widget.musicItem.author;
+    _minuteController.text = "${widget.musicItem.duration ~/ 60}";
+    _secondController.text = "${widget.musicItem.duration % 60}";
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _authorController.dispose();
+    _minuteController.dispose();
+    _secondController.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final screenSize = MediaQuery.of(context).size;
-
     return Container(
       height: 450,
       padding: const EdgeInsets.all(15),
@@ -98,8 +103,7 @@ class EditMusicState extends State<EditMusic> {
           const SizedBox(height: 10),
           Row(
             children: [
-              SizedBox(
-                width: screenSize.width / 2 - 20,
+              Expanded(
                 child: TextField(
                   controller: _minuteController,
                   maxLength: 100,
@@ -121,8 +125,7 @@ class EditMusicState extends State<EditMusic> {
                 ),
               ),
               const SizedBox(width: 10),
-              SizedBox(
-                width: screenSize.width / 2 - 20,
+              Expanded(
                 child: TextField(
                   controller: _secondController,
                   maxLength: 100,
@@ -147,7 +150,8 @@ class EditMusicState extends State<EditMusic> {
           ),
           const Align(
             alignment: Alignment.centerLeft,
-            child: Text(" 备注：更正音乐时长信息，不改变歌曲真正的时长", style: TextStyle(fontSize: 10, color: Colors.grey)),
+            child: Text(" 备注：更正音乐时长信息，不改变歌曲真正的时长",
+                style: TextStyle(fontSize: 10, color: Colors.grey)),
           ),
           const SizedBox(height: 10),
           SizedBox(
@@ -156,10 +160,12 @@ class EditMusicState extends State<EditMusic> {
               onPressed: () async {
                 EasyLoading.show(maskType: EasyLoadingMaskType.black);
                 try {
+                  final minutes = int.tryParse(_minuteController.text) ?? 0;
+                  final seconds = int.tryParse(_secondController.text) ?? 0;
                   final music = widget.musicItem.copyWith(
                     name: _nameController.text,
                     author: _authorController.text,
-                    duration: _minuteController.text.isEmpty ? 0 : int.parse(_minuteController.text) * 60 + int.parse(_secondController.text),
+                    duration: minutes * 60 + seconds,
                   );
 
                   await widget.onOk(music);

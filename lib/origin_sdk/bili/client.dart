@@ -1,4 +1,6 @@
+import "dart:async";
 import "dart:convert";
+import "dart:io";
 
 import "package:bot_toast/bot_toast.dart";
 import "package:bobomusic/origin_sdk/bili/utils.dart";
@@ -12,9 +14,9 @@ import "./subtitle_cache.dart";
 import "./ticket.dart";
 import "./types.dart";
 
-const _userAgent =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-const _referer = "https://www.bilibili.com/";
+const _timeout = Duration(seconds: 10);
+const _cacheTtl = Duration(days: 1);
+const _retryDelay = Duration(minutes: 1);
 const _cacheCreatedAtKey = "bili_catch_created_at";
 const _signImgKey = "bili_sign_img_key";
 const _signSubKey = "bili_sign_sub_key";
@@ -25,225 +27,270 @@ const _cacheVersionKey = "bili_cache_version";
 const _cacheVersionValue = "4";
 
 class BiliClient implements OriginService {
-  final dio = Dio(BaseOptions(connectTimeout: const Duration(seconds: 10)));
+  final dio = Dio(BaseOptions(
+    connectTimeout: _timeout,
+    receiveTimeout: _timeout,
+    headers: {"User-Agent": biliUserAgent, "Referer": biliReferer},
+  ));
 
   SignData? signData;
   SpiData? spiData;
   String? ticket;
   String? bNut;
 
-  // bNut 缓存
   BiliBNut? _bNutCache;
-  DateTime? _bNutCacheTime;
+  DateTime? _bNutRefreshAt;
+  DateTime? _credentialsRefreshAt;
+  Completer<void>? _initializing;
 
-  BiliClient() {
-    dio.options.headers["UserAgent"] = _userAgent;
-    dio.options.headers["Referer"] = _referer;
-    // dio.options.headers["Origin"] = "https://space.bilibili.com";
+  final Duration serverClockOffset;
+
+  BiliClient({this.serverClockOffset = Duration.zero}) {
     dio.interceptors.add(
       InterceptorsWrapper(
-        onRequest: (RequestOptions options, RequestInterceptorHandler handler) {
-          final cookies = [
-            // "buvid4=${spiData?.b4};",
-            // "buvid3=${spiData?.b3};",
-          ];
-          if (options.uri.path.startsWith("/x/player/wbi/playurl")) {
-            // cookies.add("bili_ticket=$ticket;");
-          } else {
-            cookies.add("buvid4=${spiData?.b4};");
-            cookies.add("buvid3=${spiData?.b3};");
-            cookies.add("bili_ticket=$ticket;");
-            cookies.add("b_nut=$bNut;");
-          }
-
-          // 已登录时带上账号 Cookie（正常 web 端行为，用于拿到更高音质）
-          final loginCookie = BiliAuth.instance.cookieHeader;
-          if (BiliAuth.instance.isLogin && loginCookie.isNotEmpty) {
-            cookies.add(loginCookie);
-          }
-
-          final cookie = cookies.where((e) => e.trim().isNotEmpty).join(" ");
-          if (cookie.isNotEmpty) {
-            options.headers["cookie"] = cookie;
-          }
-          return handler.next(options);
-        },
-        onError: (DioException error, ErrorInterceptorHandler handler) {
-          // BotToast.showText(text: "请求失败: $error");
-          return handler.next(error);
-        },
-        onResponse: (Response response, ResponseInterceptorHandler handler) {
-          // 静默请求（字幕自动匹配等）失败时不弹提示，不打扰听歌
-          final silent = response.requestOptions.extra["silent"] == true;
-          final logData = {
-            "requestOptions": response.requestOptions,
-            "url": response.realUri.toString(),
-            "data": response.data,
-            "statusCode": response.statusCode,
-          };
-          if (response.realUri.toString().contains("x/web-interface/nav")) {
-            return handler.next(response);
-          }
-          if (response.statusCode! < 200 || response.statusCode! > 300) {
-            if (!silent) {
-              BotToast.showText(
-                  text:
-                      "请求失败: ${response.statusCode} ${response.statusMessage} ${response.data}");
+        onRequest: (options, handler) {
+          final host = options.uri.host;
+          if (options.extra["bootstrap"] != true &&
+              (host == "api.bilibili.com" || host == "s.search.bilibili.com")) {
+            final auth = BiliAuth.instance;
+            final isPlayUrl = options.uri.path == "/x/player/wbi/playurl";
+            final cookies = [
+              if (!isPlayUrl) ...[
+                if (spiData?.b4.isNotEmpty == true) "buvid4=${spiData!.b4}",
+                if (spiData?.b3.isNotEmpty == true) "buvid3=${spiData!.b3}",
+                if (ticket?.isNotEmpty == true) "bili_ticket=$ticket",
+                if (bNut?.isNotEmpty == true) "b_nut=$bNut",
+              ],
+              if (auth.isLogin) auth.cookieHeader,
+            ];
+            if (cookies.isNotEmpty) {
+              options.headers["Cookie"] = cookies.join("; ");
             }
-            throw DioException(
-              requestOptions: response.requestOptions,
-              response: response,
-              error: logData,
-              type: DioExceptionType.badResponse,
-            );
           }
-
-          if (response.data is! Map) {
+          handler.next(options);
+        },
+        onError: (error, handler) {
+          handler.reject(_requestError(
+            error.requestOptions,
+            error.type,
+            statusCode: error.response?.statusCode,
+          ));
+        },
+        onResponse: (response, handler) {
+          final request = response.requestOptions;
+          final data = response.data;
+          // nav 和搜索建议返回不同的数据结构。
+          if (request.uri.path == "/x/web-interface/nav" || data is! Map) {
             return handler.next(response);
           }
-
-          final code = response.data["code"];
-          final message = response.data["message"];
-          final resData = response.data["data"];
-
-          if (code != 0) {
-            if (!silent) BotToast.showText(text: "请求失败: $message");
-            throw DioException(
-              requestOptions: response.requestOptions,
-              response: response,
-              error: logData,
-              type: DioExceptionType.badResponse,
-            );
+          final code = data["code"];
+          final resData = data["data"];
+          final throttled = resData is Map && resData["v_voucher"] != null;
+          if ((data.containsKey("code") && code != 0) || throttled) {
+            if (request.extra["silent"] != true) {
+              BotToast.showText(
+                text: throttled ? "请求失败，触发风控，请稍后重试" : "请求失败，请稍后重试",
+              );
+            }
+            return handler.reject(_requestError(
+              request,
+              DioExceptionType.badResponse,
+              statusCode: response.statusCode,
+              code: code is int ? code : null,
+            ));
           }
-          if (resData["v_voucher"] != null) {
-            if (!silent) BotToast.showText(text: "请求失败，触发风控，请稍后重试");
-            throw DioException(
-              requestOptions: response.requestOptions,
-              response: response,
-              error: logData,
-              type: DioExceptionType.badResponse,
-            );
-          }
-          return handler.next(response);
+          handler.next(response);
         },
       ),
     );
   }
 
-  init() async {
-    final localStorage = await SharedPreferences.getInstance();
-    final createAt = localStorage.getInt(_cacheCreatedAtKey);
-    final cacheVersion = localStorage.getString(_cacheVersionKey);
+  DioException _requestError(
+    RequestOptions request,
+    DioExceptionType type, {
+    int? statusCode,
+    int? code,
+  }) {
+    final uri = request.uri;
+    final url =
+        Uri(scheme: uri.scheme, host: uri.host, path: uri.path).toString();
+    final logData = {
+      "url": url,
+      "statusCode": statusCode,
+      if (code != null) "code": code,
+    };
+    return DioException(
+      requestOptions: RequestOptions(path: url, method: request.method),
+      type: type,
+      error: logData,
+      message: "哔哩哔哩请求失败，请稍后重试",
+    );
+  }
+
+  Future<void> init() {
+    final pending = _initializing;
+    if (pending != null) return pending.future;
+
+    final completer = Completer<void>();
+    _initializing = completer;
+    unawaited(_initialize().then<void>(
+      (_) {
+        _initializing = null;
+        completer.complete();
+      },
+      onError: (Object error, StackTrace stack) {
+        _initializing = null;
+        completer.completeError(error, stack);
+      },
+    ));
+    return completer.future;
+  }
+
+  Future<void> _initialize() async {
     final bNutItem = await getBNut();
     bNut = bNutItem?.bNut;
+    final previousSpi = spiData;
+    if (bNutItem != null && previousSpi != null) {
+      spiData = SpiData(b3: bNutItem.b3, b4: previousSpi.b4);
+    }
+    final now = DateTime.now();
+    if (_credentialsRefreshAt?.isAfter(now) == true) return;
 
-    if (createAt != null && cacheVersion == _cacheVersionValue) {
-      // 判断是否过期
-      final isExpired = DateTime.now()
-              .difference(DateTime.fromMillisecondsSinceEpoch(createAt))
-              .inDays >
-          1;
-      if (!isExpired) {
-        final signImgKey = localStorage.getString(_signImgKey);
-        final signSubKey = localStorage.getString(_signSubKey);
-        final spiB3 = localStorage.getString(_spiB3);
-        final spiB4 = localStorage.getString(_spiB4);
-        final ticketCache = localStorage.getString(_ticketKey);
-        if (signSubKey != null &&
-            signImgKey != null &&
-            spiB3 != null &&
-            spiB4 != null &&
-            ticketCache != null &&
-            ticketCache.isNotEmpty) {
-          signData = SignData(imgKey: signImgKey, subKey: signSubKey);
-          spiData = SpiData(b3: bNutItem?.b3 ?? spiB3, b4: spiB4);
-          ticket = ticketCache;
+    final storage = await SharedPreferences.getInstance();
+    final createdAt = storage.getInt(_cacheCreatedAtKey);
+    if (createdAt != null &&
+        storage.getString(_cacheVersionKey) == _cacheVersionValue) {
+      final created = DateTime.fromMillisecondsSinceEpoch(createdAt);
+      final refreshAt = created.add(_cacheTtl);
+      if (!created.isAfter(now) && refreshAt.isAfter(now)) {
+        final imgKey = storage.getString(_signImgKey);
+        final subKey = storage.getString(_signSubKey);
+        final b3 = storage.getString(_spiB3);
+        final b4 = storage.getString(_spiB4);
+        final cachedTicket = storage.getString(_ticketKey);
+        if (imgKey != null &&
+            subKey != null &&
+            imgKey.length == 32 &&
+            subKey.length == 32 &&
+            b3 != null &&
+            b4 != null &&
+            cachedTicket?.isNotEmpty == true) {
+          signData = SignData(imgKey: imgKey, subKey: subKey);
+          spiData = SpiData(b3: bNutItem?.b3 ?? b3, b4: b4);
+          ticket = cachedTicket;
+          _credentialsRefreshAt = refreshAt;
           return;
         }
       }
     }
+
+    await Future.wait([
+      getSignData().then((value) => signData = value),
+      _optional(getSpiData).then((value) => spiData = value),
+      _optional(() => getBiliTicket("")).then((value) => ticket = value),
+    ]);
+    final spi = spiData;
+    if (bNutItem != null) {
+      spiData = SpiData(b3: bNutItem.b3, b4: spi?.b4 ?? "");
+    }
+
+    final newTicket = ticket;
+    if (newTicket == null || newTicket.isEmpty || spi == null) {
+      _credentialsRefreshAt = DateTime.now().add(_retryDelay);
+      return;
+    }
+
+    final sign = signData!;
+    final savedAt = DateTime.now();
+    _credentialsRefreshAt = savedAt.add(_cacheTtl);
+    await storage.setString(_signImgKey, sign.imgKey);
+    await storage.setString(_signSubKey, sign.subKey);
+    await storage.setString(_spiB3, spi.b3);
+    await storage.setString(_spiB4, spi.b4);
+    await storage.setString(_ticketKey, newTicket);
+    await storage.setString(_cacheVersionKey, _cacheVersionValue);
+    await storage.setInt(_cacheCreatedAtKey, savedAt.millisecondsSinceEpoch);
+  }
+
+  Future<T?> _optional<T>(Future<T> Function() read) async {
     try {
-      final results = await Future.wait([
-        getSignData(),
-        getSpiData(),
-        getBiliTicket(""),
-      ]);
-      signData = results[0] as SignData;
-      spiData = results[1] as SpiData;
-      ticket = results[2] as String;
-      if (bNutItem?.b3.isNotEmpty == true && spiData!.b3.isNotEmpty) {
-        spiData = SpiData(b3: bNutItem!.b3, b4: spiData!.b4);
-      }
-
-      localStorage.setString(_cacheVersionKey, _cacheVersionValue);
-
-      localStorage.setInt(
-        _cacheCreatedAtKey,
-        DateTime.now().millisecondsSinceEpoch,
-      );
-      if (ticket != null || ticket!.isNotEmpty) {
-        localStorage.setString(_ticketKey, ticket!);
-      }
-      if (signData != null) {
-        localStorage.setString(_signImgKey, signData!.imgKey);
-        localStorage.setString(_signSubKey, signData!.subKey);
-      }
-      if (spiData != null) {
-        localStorage.setString(_spiB3, spiData!.b3);
-        localStorage.setString(_spiB4, spiData!.b4);
-      }
-    } catch (e) {
-      print(e);
+      return await read();
+    } on Exception {
+      return null;
     }
   }
 
   // 获取签名秘钥
   Future<SignData> getSignData() async {
-    final response =
-        await dio.get("https://api.bilibili.com/x/web-interface/nav");
-
-    if (response.statusCode == 200) {
-      return SignData.fromJson(response.data);
-    } else {
-      throw response.data;
+    final response = await dio.get(
+      "https://api.bilibili.com/x/web-interface/nav",
+      options: Options(extra: {"silent": true}),
+    );
+    final data = response.data;
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException("Invalid Bilibili WBI response");
     }
+    return SignData.fromJson(data);
   }
 
   // 获取 spi 唯一标识
   Future<SpiData> getSpiData() async {
-    final response =
-        await dio.get("https://api.bilibili.com/x/frontend/finger/spi");
-
-    if (response.statusCode == 200) {
-      return SpiData.fromJson(response.data);
-    } else {
-      throw response.data;
+    final response = await dio.get(
+      "https://api.bilibili.com/x/frontend/finger/spi",
+      options: Options(extra: {"silent": true, "bootstrap": true}),
+    );
+    final data = response.data;
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException("Invalid Bilibili device ID response");
     }
+    return SpiData.fromJson(data);
   }
 
   // 获取 b_nut
   Future<BiliBNut?> getBNut() async {
-    if (_bNutCache != null &&
-        _bNutCacheTime != null &&
-        DateTime.now().difference(_bNutCacheTime!).inSeconds < 1) {
-      return _bNutCache;
-    }
-    final response = await Dio().get("https://www.bilibili.com/");
-    if (response.statusCode == 200) {
-      // 获取响应头中的 Set-Cookie 字段中 的 b_nut
-      final setCookie = response.headers["Set-Cookie"];
-      final b3Item =
-          setCookie?.firstWhere((element) => element.startsWith("buvid3"));
-      final b3 = b3Item?.split(";")[0].split("=")[1] ?? "";
-      final bNutItem =
-          setCookie?.firstWhere((element) => element.startsWith("b_nut"));
-      final nNut = bNutItem?.split(";")[0].split("=")[1] ?? "";
+    final now = DateTime.now();
+    if (_bNutRefreshAt?.isAfter(now) == true) return _bNutCache;
+    _bNutCache = null;
+    _bNutRefreshAt = now.add(_retryDelay);
 
-      _bNutCache = BiliBNut(bNut: nNut, b3: b3);
-      _bNutCacheTime = DateTime.now();
+    try {
+      final response = await dio.get(
+        biliReferer,
+        options: Options(
+          extra: {"silent": true, "bootstrap": true},
+          responseType: ResponseType.plain,
+        ),
+      );
+      final receivedAt = DateTime.now();
+      var expiresAt = receivedAt.add(_cacheTtl);
+      final values = <String, String>{};
+      for (final header
+          in response.headers[HttpHeaders.setCookieHeader] ?? <String>[]) {
+        final name = header.split("=").first.trim();
+        if (name != "buvid3" && name != "b_nut") continue;
+        final cookie = Cookie.fromSetCookieValue(header);
+        final maxAge = cookie.maxAge;
+        final expiry = maxAge == null
+            ? cookie.expires
+            : receivedAt.add(Duration(seconds: maxAge));
+        if (expiry != null && expiry.isBefore(expiresAt)) expiresAt = expiry;
+        values[name] = cookie.value;
+      }
+      final b3 = values["buvid3"];
+      final nut = values["b_nut"];
+      if (b3 == null ||
+          b3.isEmpty ||
+          nut == null ||
+          nut.isEmpty ||
+          !expiresAt.isAfter(receivedAt)) {
+        return null;
+      }
+      _bNutCache = BiliBNut(bNut: nut, b3: b3);
+      _bNutRefreshAt = expiresAt;
       return _bNutCache;
+    } on Exception {
+      return null;
     }
-    return null;
   }
 
   // 搜索
@@ -258,17 +305,8 @@ class BiliClient implements OriginService {
       "pagesize": "20",
     });
     final apiPath = Uri.parse(url).replace(queryParameters: query).toString();
-    try {
-      final response = await dio.get(apiPath);
-      return BiliSearchResponse.fromJson(response.data);
-    } catch (e) {
-      return BiliSearchResponse(
-        current: 0,
-        total: 0,
-        pageSize: 0,
-        data: [],
-      );
-    }
+    final response = await dio.get(apiPath);
+    return BiliSearchResponse.fromJson(response.data);
   }
 
   // 搜索条目详情
@@ -319,26 +357,33 @@ class BiliClient implements OriginService {
     Map<String, String> query = _signParams({
       "term": keyword,
     });
-    final response = await dio.get(url, queryParameters: query);
-
-    if (response.statusCode == 200) {
-      final data =
-          response.data is String ? jsonDecode(response.data) : response.data;
-      final List<dynamic> tags = data["result"]["tag"];
-      List<SearchSuggestItem> result = [];
-      tags.toList().forEach((t) {
-        result.add(SearchSuggestItem(name: t["name"], value: t["value"]));
-      });
-      return result;
-    } else {
-      throw response.data;
-    }
+    final response = await dio.get(
+      url,
+      queryParameters: query,
+      options: Options(extra: {"silent": true}),
+    );
+    final data =
+        response.data is String ? jsonDecode(response.data) : response.data;
+    final result = data is Map ? data["result"] : null;
+    final tags = result is Map ? result["tag"] : null;
+    if (tags is! List) return [];
+    return [
+      for (final tag in tags.whereType<Map>())
+        if (tag["name"] is String && tag["value"] is String)
+          SearchSuggestItem(name: tag["name"], value: tag["value"]),
+    ];
   }
 
   /// 用 aid / bvid 查 cid（取第一个分 P）
   ///
   /// 做过缓存，同一视频只查一次。
   Future<String?> _fetchCid({required String aid, required String bvid}) async {
+    final revision = BiliAuth.instance.sessionRevision;
+    if (_cidSessionRevision != revision) {
+      _cidSessionRevision = revision;
+      _cidCache.clear();
+      _cidPending.clear();
+    }
     final cacheKey = "cid_${bvid.isNotEmpty ? bvid : aid}";
     final cached = _cidCache[cacheKey];
     if (cached != null) return cached;
@@ -351,10 +396,16 @@ class BiliClient implements OriginService {
     _cidPending[cacheKey] = future;
     try {
       final cid = await future;
-      if (cid != null && cid.isNotEmpty) _cidCache[cacheKey] = cid;
+      if (BiliAuth.instance.sessionRevision == revision &&
+          cid != null &&
+          cid.isNotEmpty) {
+        _cidCache[cacheKey] = cid;
+      }
       return cid;
     } finally {
-      _cidPending.remove(cacheKey);
+      if (identical(_cidPending[cacheKey], future)) {
+        _cidPending.remove(cacheKey);
+      }
     }
   }
 
@@ -367,10 +418,7 @@ class BiliClient implements OriginService {
           if (bvid.isNotEmpty) "bvid": bvid else "aid": aid,
         },
         options: Options(
-          headers: {
-            if (BiliAuth.instance.isLogin)
-              "Cookie": BiliAuth.instance.cookieHeader,
-          },
+          extra: {"silent": true},
         ),
       );
       final body = resp.data is String ? jsonDecode(resp.data) : resp.data;
@@ -396,6 +444,7 @@ class BiliClient implements OriginService {
 
   /// cid 缓存：key = bvid 或 aid
   final Map<String, String> _cidCache = {};
+  int? _cidSessionRevision;
 
   /// 正在查询中的 cid，避免并发重复请求
   final Map<String, Future<String?>> _cidPending = {};
@@ -405,7 +454,7 @@ class BiliClient implements OriginService {
   final _subtitleDio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 10),
     receiveTimeout: const Duration(seconds: 10),
-    headers: {"UserAgent": _userAgent, "Referer": _referer},
+    headers: {"User-Agent": biliUserAgent, "Referer": biliReferer},
   ));
 
   /// 取当前视频的 CC 字幕，转成 LRC 文本；没有字幕返回 null
@@ -530,7 +579,7 @@ class BiliClient implements OriginService {
           }
           yield MusicUrl(
             url: value as String,
-            headers: {"Referer": _referer},
+            headers: {"Referer": biliReferer},
             format: format,
             bitrate: trackInt(track["bandwidth"]),
             trackId: trackInt(track["id"]),
@@ -590,10 +639,15 @@ class BiliClient implements OriginService {
   }
 
   // 对参数进行签名
-  _signParams(Map<String, String> params) {
+  Map<String, String> _signParams(Map<String, String> params) {
     if (signData == null) {
       throw Exception("请先获取签名秘钥");
     }
-    return encWbi(params, signData!.imgKey, signData!.subKey);
+    return Map<String, String>.from(encWbi(
+      params,
+      signData!.imgKey,
+      signData!.subKey,
+      serverClockOffset: serverClockOffset,
+    ));
   }
 }

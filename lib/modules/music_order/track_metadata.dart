@@ -14,6 +14,7 @@ final _partTitle = RegExp(
   r"^(第\s*[零〇一二三四五六七八九十百两\d]+\s*(乐章|樂章|部|首|集|章|幕|曲|段)|p\s*\d+\b|(?:movement|part|act|chapter)\s+[\divx]+\b|(?:[IVX]+|\d+)[.、．：:])",
   caseSensitive: false,
 );
+const _maxLookups = 200;
 final _trackLookups = <String, Future<TrackMetadata?>>{};
 final _videoLookups = <String, Future<BiliVideoDetail?>>{};
 Future<void> _previousLookup = Future.value();
@@ -31,13 +32,13 @@ Future<TrackMetadata?>? restoreTrackMetadata(MusicItem music,
       music.collectionName.isEmpty &&
       (cid != null || _partTitle.hasMatch(clearHtmlTags(music.name).trim()));
   if (!missingCover && !missingCollection) return null;
-  return _trackLookups.putIfAbsent(music.id, () async {
+  return _cachedLookup(_trackLookups, music.id, () async {
     final bvid = match[2]!;
-    final detail = await _videoLookups.putIfAbsent(bvid, () {
+    final detail = await _cachedLookup(_videoLookups, bvid, () {
       final next = _previousLookup.then((_) => fetchBiliVideoDetail(
             BiliLinkInfo(aid: match[1]!, bvid: bvid),
           ));
-      _previousLookup = next.then((_) {});
+      _previousLookup = next.then<void>((_) {}, onError: (Object _) {});
       return next;
     });
     if (detail == null) return null;
@@ -51,6 +52,31 @@ Future<TrackMetadata?>? restoreTrackMetadata(MusicItem music,
     }
     return (collectionName: collection, cover: cover);
   });
+}
+
+Future<T?> _cachedLookup<T>(
+  Map<String, Future<T?>> cache,
+  String key,
+  Future<T?> Function() load,
+) {
+  final cached = cache.remove(key);
+  if (cached != null) return cache[key] = cached;
+
+  late final Future<T?> pending;
+  void clear() {
+    if (identical(cache[key], pending)) cache.remove(key);
+  }
+
+  pending = Future.sync(load).then((value) {
+    if (value == null) clear();
+    return value;
+  }, onError: (Object _) {
+    clear();
+    return null;
+  });
+  cache[key] = pending;
+  if (cache.length > _maxLookups) cache.remove(cache.keys.first);
+  return pending;
 }
 
 Future<void> _persist(String id, String collection, String cover) async {

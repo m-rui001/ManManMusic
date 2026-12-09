@@ -45,4 +45,4 @@ Android 安装包由 [GitHub Actions](./.github/workflows/release-android.yaml) 
 
 ## 致谢
 
-满满音乐约 60% 的前端界面设计借鉴了 Cirro。感谢 Cirro 团队的设计。
+满满音乐约 60% 的前端界面设计借鉴了 [Cirro](https://github.com/Nevodev/Cirro)，部分稳定性与播放器交互优化也参考了 Cirro 的实现思路。感谢 Cirro 团队的开源与设计。

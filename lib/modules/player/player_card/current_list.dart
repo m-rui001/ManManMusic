@@ -68,6 +68,10 @@ class CurrentListState extends State<CurrentList> {
     final colors = theme.colorScheme;
     final items = widget.musicList;
     final currentIndex = queueEntryIndex(items, player.current);
+    const listPadding = EdgeInsets.fromLTRB(12, 0, 12, 8);
+    Widget buildRow(BuildContext context, int index) =>
+        _buildRow(context, player, items[index], index, index == currentIndex);
+
     return Column(
       children: [
         Padding(
@@ -108,88 +112,104 @@ class CurrentListState extends State<CurrentList> {
                     style: TextStyle(color: colors.onSurfaceVariant),
                   ),
                 )
-              : ListView.builder(
-                  controller: _scrollController,
-                  itemExtent: _rowHeight(context),
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                  itemCount: items.length,
-                  itemBuilder: (context, index) {
-                    final item = items[index];
-                    final active = index == currentIndex;
-                    void overflow() => showItemSheet(context, item, player);
-                    return Padding(
-                      key: ValueKey(item.playId.isEmpty
-                          ? "$index:${item.id}"
-                          : item.playId),
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Material(
-                        color: active
-                            ? colors.secondaryContainer
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(14),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(14),
-                          onTap: () => player.play(music: item),
-                          onLongPress: overflow,
-                          child: Padding(
-                            padding: const EdgeInsets.only(left: 8),
-                            child: Row(
-                              children: [
-                                TrackArtwork(music: item, size: 44),
-                                const SizedBox(width: 11),
-                                Expanded(
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        clearHtmlTags(item.name),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.titleSmall
-                                            ?.copyWith(
-                                          fontWeight: active
-                                              ? FontWeight.w700
-                                              : FontWeight.w500,
-                                        ),
-                                      ),
-                                      if (item.author.isNotEmpty)
-                                        Text(
-                                          clearHtmlTags(item.author),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                                if (active)
-                                  Icon(
-                                    player.isPlaying
-                                        ? Icons.graphic_eq_rounded
-                                        : Icons.pause_rounded,
-                                    color: colors.onSecondaryContainer,
-                                    size: 18,
-                                  ),
-                                IconButton(
-                                  tooltip: "曲目选项",
-                                  onPressed: overflow,
-                                  icon: const Icon(Icons.more_horiz_rounded),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+              : widget.waiting
+                  ? ReorderableListView.builder(
+                      scrollController: _scrollController,
+                      itemExtent: _rowHeight(context),
+                      padding: listPadding,
+                      buildDefaultDragHandles: false,
+                      itemCount: items.length,
+                      onReorder: (oldIndex, newIndex) =>
+                          player.reorderPlayerList(oldIndex,
+                              newIndex > oldIndex ? newIndex - 1 : newIndex),
+                      itemBuilder: buildRow,
+                    )
+                  : ListView.builder(
+                      controller: _scrollController,
+                      itemExtent: _rowHeight(context),
+                      padding: listPadding,
+                      itemCount: items.length,
+                      itemBuilder: buildRow,
+                    ),
         ),
       ],
+    );
+  }
+
+  Widget _buildRow(BuildContext context, PlayerModel player, MusicItem item,
+      int index, bool active) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    void overflow() => showItemSheet(context, item, player);
+    return Padding(
+      key: ValueKey(item.playId.isEmpty ? "$index:${item.id}" : item.playId),
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Material(
+        color: active ? colors.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => player.play(music: item),
+          onLongPress: overflow,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: Row(
+              children: [
+                TrackArtwork(music: item, size: 44),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        clearHtmlTags(item.name),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight:
+                              active ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                      if (item.author.isNotEmpty)
+                        Text(
+                          clearHtmlTags(item.author),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (active)
+                  Icon(
+                    player.isPlaying
+                        ? Icons.graphic_eq_rounded
+                        : Icons.pause_rounded,
+                    color: colors.onSecondaryContainer,
+                    size: 18,
+                  ),
+                IconButton(
+                  tooltip: "曲目选项",
+                  onPressed: overflow,
+                  icon: const Icon(Icons.more_horiz_rounded),
+                ),
+                if (widget.waiting)
+                  ReorderableDragStartListener(
+                    index: index,
+                    child: const SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(Icons.drag_handle_rounded),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -201,6 +221,11 @@ class CurrentListState extends State<CurrentList> {
           title: "播放",
           icon: Icons.play_arrow_rounded,
           onPressed: () => player.play(music: data),
+        ),
+        SheetItem(
+          title: "下一首播放",
+          icon: Icons.playlist_play_rounded,
+          onPressed: () => player.insertNext(data),
         ),
         SheetItem(
           title: "收藏到歌单",

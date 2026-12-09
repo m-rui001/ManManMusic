@@ -11,25 +11,21 @@ const _namedEntities = {
 };
 
 String clearHtmlTags(String htmlText) {
-  return htmlText
-      .replaceAll(_htmlTag, "")
-      .replaceAllMapped(_entity, (match) {
-        final token = match[1]!;
-        final named = _namedEntities[token];
-        if (named != null) return named;
-        final hex = token.startsWith("#x") || token.startsWith("#X");
-        final code =
-            int.tryParse(token.substring(hex ? 2 : 1), radix: hex ? 16 : 10);
-        if (code == null ||
-            code <= 0 ||
-            code > 0x10ffff ||
-            (code >= 0xd800 && code <= 0xdfff)) {
-          return match[0]!;
-        }
-        return code == 160 ? " " : String.fromCharCode(code);
-      })
-      .replaceAll("】", "-")
-      .replaceAll("【", "");
+  return htmlText.replaceAll(_htmlTag, "").replaceAllMapped(_entity, (match) {
+    final token = match[1]!;
+    final named = _namedEntities[token];
+    if (named != null) return named;
+    final hex = token.startsWith("#x") || token.startsWith("#X");
+    final code =
+        int.tryParse(token.substring(hex ? 2 : 1), radix: hex ? 16 : 10);
+    if (code == null ||
+        code <= 0 ||
+        code > 0x10ffff ||
+        (code >= 0xd800 && code <= 0xdfff)) {
+      return match[0]!;
+    }
+    return code == 160 ? " " : String.fromCharCode(code);
+  });
 }
 
 /// Parses seconds, minutes:seconds, or hours:minutes:seconds from video metadata.

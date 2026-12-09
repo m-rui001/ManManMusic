@@ -26,15 +26,27 @@ List<Map<String, dynamic>> parseLyrics(String lyrics) {
   List<Map<String, dynamic>> parsedLyrics = [];
   List<String> lines = lyrics.split('\n');
   final timestamp = RegExp(r'^\[(\d+):(\d{2})(?:\.(\d{1,3}))?\](.*)$');
+  // Duration stores signed 64-bit microseconds.
+  const maxMilliseconds = 9223372036854775;
   for (String line in lines) {
     final newLine = line.replaceAll("&apos;", "'");
     final match = timestamp.firstMatch(newLine.trim());
     if (match != null) {
-      int minutes = int.parse(match.group(1)!);
-      int seconds = int.parse(match.group(2)!);
-      int milliseconds = int.parse((match.group(3) ?? "").padRight(3, "0"));
+      final minutes = int.tryParse(match.group(1) ?? "");
+      final seconds = int.tryParse(match.group(2) ?? "");
+      final milliseconds =
+          int.tryParse((match.group(3) ?? "").padRight(3, "0"));
+      if (minutes == null ||
+          minutes < 0 ||
+          seconds == null ||
+          seconds >= 60 ||
+          milliseconds == null) {
+        continue;
+      }
+      final remainder = seconds * 1000 + milliseconds;
+      if (minutes > (maxMilliseconds - remainder) ~/ 60000) continue;
       String text = match.group(4)!;
-      final totalMilliseconds = (minutes * 60 + seconds) * 1000 + milliseconds;
+      final totalMilliseconds = minutes * 60000 + remainder;
       if (text.trim().isNotEmpty) {
         parsedLyrics.add({
           'time': totalMilliseconds,

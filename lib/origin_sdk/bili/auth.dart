@@ -1,6 +1,7 @@
 import "dart:async";
 import "dart:convert";
 
+import "package:bobomusic/modules/party/party_page.dart";
 import "package:dio/dio.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
@@ -23,6 +24,14 @@ const String _kUname = "bili_login_uname";
 const String _kFace = "bili_login_face";
 const String _kVip = "bili_login_vip";
 const String _kLevel = "bili_login_level";
+const _cookieKeys = {
+  "SESSDATA",
+  "bili_jct",
+  "DedeUserID",
+  "DedeUserID__ckMd5",
+  "sid",
+};
+final _invalidCookie = RegExp(r"[;\x00-\x1f\x7f]");
 
 /// 二维码登录状态
 enum BiliQrStatus {
@@ -136,7 +145,10 @@ class BiliAuth {
   /// 登录产生的 Cookie（SESSDATA / bili_jct / DedeUserID ...）
   final Map<String, String> cookies = {};
 
-  bool _inited = false;
+  Future<void>? _initializing;
+  Future<bool>? _applyingLogin;
+  int _sessionRevision = 0;
+  int get sessionRevision => _sessionRevision;
 
   int mid = 0;
   String uname = "";
@@ -144,34 +156,45 @@ class BiliAuth {
   int vipStatus = 0;
   int level = 0;
 
-  bool get isLogin => cookies["SESSDATA"]?.isNotEmpty == true;
+  bool get isLogin => mid > 0 && _hasSession(cookies);
+
+  static bool _hasSession(Map<String, String> values) =>
+      values["SESSDATA"]?.trim().isNotEmpty == true;
+
+  static Map<String, String> _allowedCookies(Map values) => {
+        for (final key in _cookieKeys)
+          if (values[key] case final String value
+              when value.trim().isNotEmpty && !_invalidCookie.hasMatch(value))
+            key: value,
+      };
 
   /// CSRF token
   String get csrf => cookies["bili_jct"] ?? "";
 
   /// 拼成请求头用的 Cookie 字符串
-  String get cookieHeader {
-    if (cookies.isEmpty) return "";
-    return cookies.entries
+  String get cookieHeader => _cookieHeader(cookies);
+
+  static String _cookieHeader(Map<String, String> values) {
+    return values.entries
         .where((e) => e.value.isNotEmpty)
         .map((e) => "${e.key}=${e.value}")
         .join("; ");
   }
 
   /// 冷启动时读取本地登录态
-  Future<void> init() async {
-    if (_inited) return;
-    _inited = true;
+  Future<void> init() => _initializing ??= _loadStoredLogin();
 
+  Future<void> _loadStoredLogin() async {
     final storage = await SharedPreferences.getInstance();
     final raw = storage.getString(_kCookie);
     if (raw == null || raw.isEmpty) return;
 
     try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      decoded.forEach((k, v) {
-        if (v is String && v.isNotEmpty) cookies[k] = v;
-      });
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final storedCookies = _allowedCookies(decoded);
+      if (!_hasSession(storedCookies)) return;
+      cookies.addAll(storedCookies);
     } catch (_) {
       return;
     }
@@ -181,16 +204,6 @@ class BiliAuth {
     face = storage.getString(_kFace) ?? "";
     vipStatus = storage.getInt(_kVip) ?? 0;
     level = storage.getInt(_kLevel) ?? 0;
-  }
-
-  Future<void> _save() async {
-    final storage = await SharedPreferences.getInstance();
-    await storage.setString(_kCookie, jsonEncode(cookies));
-    await storage.setInt(_kMid, mid);
-    await storage.setString(_kUname, uname);
-    await storage.setString(_kFace, face);
-    await storage.setInt(_kVip, vipStatus);
-    await storage.setInt(_kLevel, level);
   }
 
   /// 申请二维码
@@ -254,44 +267,71 @@ class BiliAuth {
 
   /// 登录成功后落地
   Future<bool> applyLogin(Map<String, String> newCookies) async {
-    cookies.clear();
-    newCookies.forEach((k, v) {
-      // 只保留有意义的字段
-      if (v.isEmpty) return;
-      if (k == "gourl" || k == "Expires" || k == "first_domain") return;
-      cookies[k] = v;
-    });
-    cookies.remove("gourl");
-
-    final ok = await refreshUserInfo();
-    await _save();
-    return ok;
+    await init();
+    final candidate = _allowedCookies(newCookies);
+    if (!_hasSession(candidate)) return false;
+    final pending = _refreshUserInfo(candidate, ++_sessionRevision);
+    _applyingLogin = pending;
+    try {
+      return await pending;
+    } finally {
+      if (identical(_applyingLogin, pending)) _applyingLogin = null;
+    }
   }
 
   /// 拉取/刷新用户信息
-  Future<bool> refreshUserInfo() async {
-    if (!isLogin) return false;
+  Future<bool> refreshUserInfo() =>
+      _applyingLogin ?? _refreshUserInfo(Map.of(cookies), _sessionRevision);
+
+  Future<bool> _refreshUserInfo(
+    Map<String, String> candidate,
+    int revision,
+  ) async {
+    if (!_hasSession(candidate)) return false;
     try {
       final resp = await _dio.get(
         "https://api.bilibili.com/x/web-interface/nav",
-        options: Options(headers: {"Cookie": cookieHeader}),
+        options: Options(headers: {"Cookie": _cookieHeader(candidate)}),
       );
-      final body = resp.data is String ? jsonDecode(resp.data) : resp.data;
-      if (body is! Map) return false;
-      final data = body["data"];
-      if (data is! Map) return false;
-
-      if (data["isLogin"] != true) {
+      final data = _pick(resp.data);
+      final uid = data?["mid"];
+      if (resp.statusCode != 200 ||
+          data == null ||
+          data["isLogin"] != true ||
+          uid is! int ||
+          uid <= 0) {
         return false;
       }
+      final storage = await SharedPreferences.getInstance();
+      if (revision != _sessionRevision) return false;
 
-      mid = data["mid"] ?? 0;
-      uname = "${data["uname"] ?? ""}";
-      face = "${data["face"] ?? ""}";
-      vipStatus = data["vipStatus"] ?? 0;
+      final newName = data["uname"]?.toString() ?? "";
+      final newFace = data["face"]?.toString() ?? "";
+      final newVip = data["vipStatus"] is int ? data["vipStatus"] as int : 0;
       final lvl = data["level_info"];
-      level = (lvl is Map ? (lvl["current_level"] ?? 0) : 0);
-      await _save();
+      final newLevel = lvl is Map && lvl["current_level"] is int
+          ? lvl["current_level"] as int
+          : 0;
+      await Future.wait([
+        storage.setString(_kCookie, jsonEncode(candidate)),
+        storage.setInt(_kMid, uid),
+        storage.setString(_kUname, newName),
+        storage.setString(_kFace, newFace),
+        storage.setInt(_kVip, newVip),
+        storage.setInt(_kLevel, newLevel),
+      ]);
+      if (revision != _sessionRevision) return false;
+      if (mid != uid || cookieHeader != _cookieHeader(candidate)) {
+        _sessionRevision++;
+      }
+      cookies
+        ..clear()
+        ..addAll(candidate);
+      mid = uid;
+      uname = newName;
+      face = newFace;
+      vipStatus = newVip;
+      level = newLevel;
       return true;
     } catch (_) {
       return false;
@@ -300,25 +340,30 @@ class BiliAuth {
 
   /// 退出登录
   Future<void> logout() async {
+    await init();
+    ++_sessionRevision;
+    _applyingLogin = null;
+    final leaving = PartySession.instance.leave();
     cookies.clear();
     mid = 0;
     uname = "";
     face = "";
     vipStatus = 0;
     level = 0;
-    final storage = await SharedPreferences.getInstance();
-    await storage.remove(_kCookie);
-    await storage.remove(_kMid);
-    await storage.remove(_kUname);
-    await storage.remove(_kFace);
-    await storage.remove(_kVip);
-    await storage.remove(_kLevel);
+    try {
+      final storage = await SharedPreferences.getInstance();
+      await Future.wait([
+        for (final key in [_kCookie, _kMid, _kUname, _kFace, _kVip, _kLevel])
+          storage.remove(key),
+      ]);
+    } finally {
+      await leaving;
+    }
   }
 
   /// 获取收藏夹列表（需要登录）
   Future<List<BiliFavFolder>> fetchFavFolders() async {
     if (!isLogin) throw Exception("请先登录哔哩哔哩账号");
-    if (mid == 0) await refreshUserInfo();
 
     final resp = await _dio.get(
       "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
@@ -391,9 +436,9 @@ class BiliAuth {
   ///
   /// 说明：B 站没有公开的「互关好友」接口，这里用关注列表代替。
   /// 只在用户主动打开「一起听」时拉一页，不做翻页/轮询，避免触发风控。
-  Future<List<BiliFriend>> fetchFriends({int page = 1, int pageSize = 20}) async {
+  Future<List<BiliFriend>> fetchFriends(
+      {int page = 1, int pageSize = 20}) async {
     if (!isLogin) throw Exception("请先登录哔哩哔哩账号");
-    if (mid == 0) await refreshUserInfo();
 
     final resp = await _dio.get(
       "https://api.bilibili.com/x/relation/followings",
@@ -437,7 +482,9 @@ class BiliFriend {
 
   factory BiliFriend.fromJson(Map<String, dynamic> json) {
     return BiliFriend(
-      mid: (json["mid"] is int) ? json["mid"] : int.tryParse("${json["mid"]}") ?? 0,
+      mid: (json["mid"] is int)
+          ? json["mid"]
+          : int.tryParse("${json["mid"]}") ?? 0,
       uname: "${json["uname"] ?? ""}",
       face: "${json["face"] ?? ""}",
       sign: "${json["sign"] ?? ""}",

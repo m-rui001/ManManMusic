@@ -20,10 +20,12 @@ Future<ReleaseInfo?> checkForAutomaticUpdate() async {
         now - last < const Duration(days: 1).inMilliseconds) {
       return null;
     }
-    await prefs.setInt(_lastAutomaticCheck, now);
     final release =
         await ReleaseChecker(owner: appRepoOwner, repo: appRepoName).check();
-    return release?.hasUpdate == true ? release : null;
+    if (release == null) return null;
+    await prefs.setInt(
+        _lastAutomaticCheck, DateTime.now().millisecondsSinceEpoch);
+    return release.hasUpdate ? release : null;
   } catch (_) {
     return null;
   }
@@ -39,7 +41,8 @@ Future<void> showAppUpdate(BuildContext context, ReleaseInfo info) =>
 ///
 /// 只查询 [appRepoOwner]/[appRepoName] 自己的 release，
 /// 不会去查上游（啵啵音乐）的版本。
-Future<void> updateAppVersion(BuildContext context, {bool? showToast = true}) async {
+Future<void> updateAppVersion(BuildContext context,
+    {bool? showToast = true}) async {
   try {
     final checker = ReleaseChecker(
       owner: appRepoOwner,
@@ -121,11 +124,13 @@ class _UpdateDialog extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(Icons.new_releases_outlined, size: 18, color: primaryColor),
+                Icon(Icons.new_releases_outlined,
+                    size: 18, color: primaryColor),
                 const SizedBox(width: 6),
                 Text(
                   "发现新版本 v${info.latestVersion}",
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.bold),
                 ),
               ],
             ),
@@ -165,7 +170,9 @@ class _UpdateDialog extends StatelessWidget {
               children: [
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  child: Text("以后再说", style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant)),
+                  child: Text("以后再说",
+                      style: TextStyle(
+                          fontSize: 12, color: colors.onSurfaceVariant)),
                 ),
                 const SizedBox(width: 6),
                 FilledButton(
@@ -176,7 +183,8 @@ class _UpdateDialog extends StatelessWidget {
                   ),
                   onPressed: () async {
                     Navigator.of(context).pop();
-                    final raw = info.apkUrl.isNotEmpty ? info.apkUrl : info.pageUrl;
+                    final raw =
+                        info.apkUrl.isNotEmpty ? info.apkUrl : info.pageUrl;
                     if (raw.isEmpty) {
                       BotToast.showText(text: "这个版本没有可下载的安装包");
                       return;
@@ -333,7 +341,8 @@ class ReleaseChecker {
         latestVersion: tag.replaceAll("v", ""),
         body: "${data["body"] ?? ""}",
         apkUrl: apkUrl,
-        pageUrl: "${data["html_url"] ?? "https://github.com/$owner/$repo/releases"}",
+        pageUrl:
+            "${data["html_url"] ?? "https://github.com/$owner/$repo/releases"}",
         hasUpdate: _compareVersions(tag, currentVersion),
       );
     }

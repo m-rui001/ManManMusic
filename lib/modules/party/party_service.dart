@@ -4,6 +4,7 @@ import "dart:math";
 
 import "package:bobomusic/origin_sdk/bili/auth.dart";
 import "package:bobomusic/origin_sdk/origin_types.dart";
+import "package:crypto/crypto.dart";
 import "package:dio/dio.dart";
 import "package:flutter/foundation.dart";
 
@@ -31,11 +32,11 @@ enum PartyMessageType {
 
   final String value;
 
-  static PartyMessageType tryParse(String v) {
+  static PartyMessageType? tryParse(String v) {
     for (final t in values) {
       if (t.value == v) return t;
     }
-    return PartyMessageType.state;
+    return null;
   }
 }
 
@@ -136,9 +137,21 @@ class PartyState {
   }
 
   factory PartyState.fromJson(Map<String, dynamic> json, {int receivedAt = 0}) {
+    final type = PartyMessageType.tryParse("${json["ty"]}");
+    return _decode(json, type ?? PartyMessageType.state, receivedAt);
+  }
+
+  static PartyState? tryFromJson(Map<String, dynamic> json,
+      {int receivedAt = 0}) {
+    final type = PartyMessageType.tryParse("${json["ty"]}");
+    return type == null ? null : _decode(json, type, receivedAt);
+  }
+
+  static PartyState _decode(
+      Map<String, dynamic> json, PartyMessageType type, int receivedAt) {
     final cc = json["cc"];
     return PartyState(
-      type: PartyMessageType.tryParse("${json["ty"]}"),
+      type: type,
       roomId: "${json["r"] ?? ""}",
       from: "${json["f"] ?? ""}",
       uid:
@@ -155,7 +168,11 @@ class PartyState {
       playing: json["pl"] == 1,
       at: json["at"] is int ? json["at"] : 0,
       controlUids: cc is List
-          ? cc.whereType<num>().map((e) => e.toInt()).toList()
+          ? cc
+              .whereType<num>()
+              .where((e) => e.isFinite)
+              .map((e) => e.toInt())
+              .toList()
           : const [],
       toUid: json["to"] is int ? json["to"] : 0,
       toClient: "${json["tc"] ?? ""}",
@@ -212,14 +229,59 @@ class PartyService {
   final String relayBase;
   final int? _testUid;
 
+  String roomSecret;
+
   static final PartyService instance = PartyService._();
 
   PartyService._()
       : relayBase = "https://ntfy.sh",
-        _testUid = null;
+        _testUid = null,
+        roomSecret = "";
 
   @visibleForTesting
-  PartyService.withRelay(this.relayBase, int uid) : _testUid = uid;
+  PartyService.withRelay(this.relayBase, int uid, {this.roomSecret = ""})
+      : _testUid = uid;
+
+  static String signPayload(Map<String, dynamic> payload,
+      {String secret = ""}) {
+    final key =
+        secret.isNotEmpty ? secret : "manman-party:${payload["r"] ?? ""}";
+    final fields = Map<String, dynamic>.of(payload)..remove("sig");
+    final canonical = jsonEncode(_canonicalize(fields));
+    return Hmac(sha256, utf8.encode(key))
+        .convert(utf8.encode(canonical))
+        .toString();
+  }
+
+  static Object? _canonicalize(Object? value) {
+    if (value is Map<String, dynamic>) {
+      final keys = value.keys.toList()..sort();
+      return {for (final key in keys) key: _canonicalize(value[key])};
+    }
+    if (value is List) return value.map(_canonicalize).toList();
+    return value;
+  }
+
+  static bool verifyPayload(Map<String, dynamic> payload,
+      {String secret = ""}) {
+    final signature = payload["sig"];
+    if (signature is! String || signature.length != 64) return false;
+    final String expected;
+    try {
+      expected = signPayload(payload, secret: secret);
+    } on JsonUnsupportedObjectError {
+      return false;
+    }
+    var difference = 0;
+    for (var i = 0; i < expected.length; i++) {
+      difference |= signature.codeUnitAt(i) ^ expected.codeUnitAt(i);
+    }
+    return difference == 0;
+  }
+
+  static bool _acceptPayload(Map<String, dynamic> payload, String secret) =>
+      (secret.isEmpty && !payload.containsKey("sig")) ||
+      verifyPayload(payload, secret: secret);
 
   /// 房主多久没动静就认为下线了
   ///
@@ -258,7 +320,7 @@ class PartyService {
   /// 正在探测中继是否可达
   bool _diagnosing = false;
 
-  /// 被中继限流后暂停发布到这个时间点（毫秒）
+  /// 被中继限流后暂停请求到这个时间点（毫秒）
   int _publishPausedUntil = 0;
 
   /// 在线成员（clientId -> 名字）
@@ -437,7 +499,7 @@ class PartyService {
       members.remove(clientId);
       _memberUids.remove(clientId);
       _memberSeen.remove(clientId);
-      if (uid > 0) _publish(PartyMessageType.deny, toUid: uid);
+      if (uid > 0) _publish(PartyMessageType.deny, toUid: uid, force: true);
     }
     if (kicked.isNotEmpty) _emitMembers();
 
@@ -487,6 +549,13 @@ class PartyService {
     try {
       await _disconnect();
       if (!inRoom || myId != client) return false;
+      final cooldown = _cooldownSeconds;
+      if (cooldown > 0) {
+        connectionHint = "中继限流，$cooldown 秒后自动重连";
+        onConnectionChanged?.call(false);
+        _scheduleReconnect(seconds: cooldown);
+        return false;
+      }
 
       final token = CancelToken();
       _cancelToken = token;
@@ -516,7 +585,7 @@ class PartyService {
       // 被中继限流了：退到最长间隔再试，越急越连不上
       if (token.isCancelled || !inRoom || myId != client) return false;
       if (resp.statusCode == 429) {
-        final wait = _retryAfter(resp) ?? 20;
+        final wait = _pauseRelay(resp, fallback: 20);
         _fail("中继限流，$wait 秒后自动重连");
         _reconnectAttempt = 3;
         _scheduleReconnect(seconds: wait);
@@ -636,6 +705,19 @@ class PartyService {
     return secs.clamp(5, 120).toInt();
   }
 
+  int get _cooldownSeconds {
+    final remaining =
+        _publishPausedUntil - DateTime.now().millisecondsSinceEpoch;
+    return remaining <= 0 ? 0 : (remaining + 999) ~/ 1000;
+  }
+
+  int _pauseRelay(Response<dynamic> resp, {required int fallback}) {
+    final wait = _retryAfter(resp) ?? fallback;
+    _publishPausedUntil = max(_publishPausedUntil,
+        DateTime.now().millisecondsSinceEpoch + wait * 1000);
+    return _cooldownSeconds;
+  }
+
   void _handleLine(String line, int gen) {
     if (gen != _connGen || !connected) return;
     _lastRelayActivity = DateTime.now().millisecondsSinceEpoch;
@@ -664,8 +746,12 @@ class PartyService {
     }
 
     final now = DateTime.now().millisecondsSinceEpoch;
-    final state = PartyState.fromJson(payload, receivedAt: now);
-    if (state.roomId != roomId || state.from.isEmpty || state.from == myId) {
+    if (!_acceptPayload(payload, roomSecret)) return;
+    final state = PartyState.tryFromJson(payload, receivedAt: now);
+    if (state == null ||
+        state.roomId != roomId ||
+        state.from.isEmpty ||
+        state.from == myId) {
       return;
     }
     if (state.toUid != 0 && state.toUid != myUid) return;
@@ -715,7 +801,7 @@ class PartyService {
         if (!isHost || state.uid <= 0) return;
         if (!allowed) {
           _publish(PartyMessageType.deny,
-              toUid: state.uid, toClient: state.from);
+              toUid: state.uid, toClient: state.from, force: true);
           if (_deniedUids.add(state.uid)) {
             _emitNotice(PartyNotice(
                 kind: PartyNoticeKind.blocked, name: state.fromName));
@@ -904,7 +990,8 @@ class PartyService {
       delay = (4 * (1 << shift)).clamp(4, 20);
     }
 
-    _reconnectTimer = Timer(Duration(seconds: delay), () async {
+    _reconnectTimer =
+        Timer(Duration(seconds: max(delay, _cooldownSeconds)), () async {
       if (role == PartyRole.none) return;
       await _connect();
     });
@@ -962,12 +1049,13 @@ class PartyService {
     bool playing = false,
     int toUid = 0,
     String toClient = "",
+    bool force = false,
   }) async {
     if (!connected || roomId.isEmpty) return;
 
     // 刚被限流过：别继续往额度里灌，等它自己回血
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now < _publishPausedUntil) return;
+    if (!force && now < _publishPausedUntil) return;
 
     final state = PartyState(
       type: type,
@@ -984,25 +1072,25 @@ class PartyService {
       duration: music?.duration ?? 0,
       position: position,
       playing: playing,
-      at: DateTime.now().millisecondsSinceEpoch,
+      at: now,
       controlUids: controlUids.toList(),
       toUid: toUid,
       toClient: toClient,
     );
 
     try {
+      final payload = state.toJson();
+      payload["sig"] = signPayload(payload, secret: roomSecret);
       final resp = await _pubDio.post<String>(
         "$relayBase/$topic",
-        data: jsonEncode(state.toJson()),
+        data: jsonEncode(payload),
         options: Options(
           contentType: "text/plain",
           headers: {"User-Agent": "manman-music/party"},
         ),
       );
       if (resp.statusCode == 429 && state.from == myId && inRoom) {
-        final wait = _retryAfter(resp) ?? 30;
-        _publishPausedUntil =
-            DateTime.now().millisecondsSinceEpoch + wait * 1000;
+        _pauseRelay(resp, fallback: 30);
       }
     } catch (_) {
       // 单条失败无需处理，下一次心跳会自动补上
@@ -1063,7 +1151,7 @@ class PartyService {
   /// [silent] 为 true 时不发 bye（被踢、房主已走这类情况没必要再喊一声）。
   Future<void> leaveRoom({bool silent = false}) async {
     if (inRoom && connected && !silent) {
-      await _publish(PartyMessageType.bye).timeout(
+      await _publish(PartyMessageType.bye, force: true).timeout(
         const Duration(seconds: 2),
         onTimeout: () {},
       );
@@ -1136,6 +1224,8 @@ class PartyService {
   }
 
   Future<PartyProbe?> _pollRoom(String room) async {
+    final cooldown = _cooldownSeconds;
+    if (cooldown > 0) throw StateError("中继限流，请 $cooldown 秒后重试");
     final targetTopic = "manman_party_$room";
 
     final resp = await _probeDio.get<String>(
@@ -1143,6 +1233,7 @@ class PartyService {
       queryParameters: {"poll": "1", "since": "100s"},
       options: Options(headers: {"Cache-Control": "no-cache"}),
     );
+    if (resp.statusCode == 429) _pauseRelay(resp, fallback: 20);
     if (resp.statusCode != 200) {
       throw StateError("中继暂时不可用（HTTP ${resp.statusCode}）");
     }
@@ -1150,6 +1241,7 @@ class PartyService {
       (resp.data ?? "").split("\n"),
       room: room,
       nowMs: DateTime.now().millisecondsSinceEpoch,
+      secret: roomSecret,
     );
   }
 
@@ -1170,6 +1262,7 @@ class PartyService {
     Iterable<String> lines, {
     required String room,
     required int nowMs,
+    String secret = "",
   }) {
     final hostUid = hostUidFromRoom(room);
 
@@ -1204,8 +1297,9 @@ class PartyService {
         continue;
       }
 
-      final state = PartyState.fromJson(payload);
-      if (state.roomId != room) continue;
+      if (!_acceptPayload(payload, secret)) continue;
+      final state = PartyState.tryFromJson(payload);
+      if (state == null || state.roomId != room) continue;
       // 只认房主的消息：房间号里就写着房主 UID
       if (hostUid > 0 && state.uid != hostUid) continue;
 

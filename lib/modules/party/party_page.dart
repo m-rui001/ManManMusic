@@ -97,6 +97,7 @@ class PartySession {
   ///
   /// 只有一起听名单里的人能进来；名单里点红心的人可以和我一起控制播放。
   Future<bool> goOnline() async {
+    if (!BiliAuth.instance.isLogin) return false;
     if (_party.inRoom) return true;
 
     await PartyRoster.instance.init();

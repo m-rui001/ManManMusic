@@ -1,4 +1,5 @@
 import "dart:async";
+import "dart:isolate";
 import "dart:math" as math;
 import "dart:typed_data";
 import "dart:ui" as ui;
@@ -131,23 +132,14 @@ Future<ui.Image> renderGlassBackdrop(ui.Image artwork,
     blurred = await picture.toImage(width, height);
     final data = await blurred.toByteData();
     if (data == null) throw StateError("Backdrop pixels unavailable");
-    final rgba = Uint8List(width * height * 4);
-    final wash = GlassBackdropMaterial.washColor(colors);
-    for (var y = 0; y < height; y++) {
-      for (var x = 0; x < width; x++) {
-        final i = (y * width + x) * 4;
-        final color = GlassBackdropMaterial.shade(
-            Color.fromARGB(255, data.getUint8(i), data.getUint8(i + 1),
-                data.getUint8(i + 2)),
-            (y + .5) / height,
-            wash: wash,
-            brightness: colors.brightness);
-        rgba[i] = (color.r * 255).round();
-        rgba[i + 1] = (color.g * 255).round();
-        rgba[i + 2] = (color.b * 255).round();
-        rgba[i + 3] = 255;
-      }
-    }
+    final rgba = await _shadeBackdrop(
+      Uint8List.sublistView(data),
+      width,
+      height,
+      // ignore: deprecated_member_use
+      GlassBackdropMaterial.washColor(colors).value,
+      colors.brightness == Brightness.dark,
+    );
     final result = Completer<ui.Image>();
     ui.decodeImageFromPixels(
         rgba, width, height, ui.PixelFormat.rgba8888, result.complete);
@@ -156,6 +148,30 @@ Future<ui.Image> renderGlassBackdrop(ui.Image artwork,
     blurred?.dispose();
     picture.dispose();
   }
+}
+
+Future<Uint8List> _shadeBackdrop(
+    Uint8List pixels, int width, int height, int washArgb, bool dark) {
+  return Isolate.run(() {
+    final rgba = Uint8List(width * height * 4);
+    final wash = Color(washArgb);
+    final brightness = dark ? Brightness.dark : Brightness.light;
+    for (var y = 0; y < height; y++) {
+      for (var x = 0; x < width; x++) {
+        final i = (y * width + x) * 4;
+        final color = GlassBackdropMaterial.shade(
+            Color.fromARGB(255, pixels[i], pixels[i + 1], pixels[i + 2]),
+            (y + .5) / height,
+            wash: wash,
+            brightness: brightness);
+        rgba[i] = (color.r * 255).round();
+        rgba[i + 1] = (color.g * 255).round();
+        rgba[i + 2] = (color.b * 255).round();
+        rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  });
 }
 
 /// Opaque static glass, using the player's already-resolved cover. Image

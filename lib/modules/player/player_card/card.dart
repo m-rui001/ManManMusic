@@ -63,6 +63,8 @@ class PlayerCardState extends State<PlayerCard> {
   int _favoriteRead = 0;
   static const _fallbackTone = Color(0xFF81ADA1);
   Color _artTone = _fallbackTone;
+  (Color, Brightness)? _paletteKey;
+  late ColorScheme _palette;
   final List<StreamSubscription?> _subscriptions = [];
 
   @override
@@ -80,14 +82,18 @@ class PlayerCardState extends State<PlayerCard> {
     final current = context.watch<PlayerModel>().current;
     if (identical(current, _artworkTrack)) return;
     // Clear the old image before painting the new track's title.
-    _initCover();
+    _initCover(rebuilding: true);
     _initState();
   }
 
   Future<void> _initState() async {
     if (!mounted) return;
     final current = context.read<PlayerModel>().current;
-    if (current == null) return;
+    if (current == null ||
+        current.id.isEmpty ||
+        current.origin == OriginType.local) {
+      return;
+    }
 
     final request = ++_favoriteRead;
     try {
@@ -102,14 +108,14 @@ class PlayerCardState extends State<PlayerCard> {
     }
   }
 
-  Future<void> _initCover() async {
+  Future<void> _initCover({bool rebuilding = false}) async {
     if (!mounted) return;
     final current = context.read<PlayerModel>().current;
     if (identical(current, _artworkTrack)) return;
     _artworkTrack = current;
     isLike = false;
     final image = current == null ? null : musicArtwork(current.cover);
-    _loadImage(image);
+    _loadImage(image, rebuilding: rebuilding);
     if (image != null || current == null) return;
     final lookup = restoreTrackMetadata(current);
     if (lookup == null) return;
@@ -136,9 +142,17 @@ class PlayerCardState extends State<PlayerCard> {
     super.dispose();
   }
 
-  void _loadImage(ImageProvider? provider) {
+  void _loadImage(ImageProvider? provider, {bool rebuilding = false}) {
+    void update(VoidCallback change) {
+      if (rebuilding) {
+        change();
+      } else {
+        setState(change);
+      }
+    }
+
     _removeImageListener();
-    setState(() {
+    update(() {
       _imageInfo?.dispose();
       _imageInfo = null;
       _imageProvider = provider;
@@ -152,7 +166,7 @@ class PlayerCardState extends State<PlayerCard> {
         info.dispose();
         return;
       }
-      setState(() {
+      update(() {
         _imageInfo?.dispose();
         _imageInfo = info;
       });
@@ -160,10 +174,11 @@ class PlayerCardState extends State<PlayerCard> {
     }, onError: (_, __) {
       if (mounted && identical(stream, _imageStream)) {
         _removeImageListener();
-        setState(() => _imageProvider = null);
+        update(() => _imageProvider = null);
       }
     });
     stream.addListener(_imageListener!);
+    rebuilding = false;
   }
 
   Future<void> _updateArtworkTone(ui.Image image, ImageStream stream) async {
@@ -548,19 +563,21 @@ class PlayerCardState extends State<PlayerCard> {
             ],
           ),
         ),
-        const SizedBox(width: 8),
-        Pressable(
-          enabled: !_savingLike,
-          child: IconButton.filledTonal(
-            tooltip: isLike ? "取消收藏" : "收藏",
-            color: isLike ? colors.primary : colors.onSurface,
-            onPressed: _savingLike ? null : () => _toggleLike(music),
-            icon: Icon(isLike
-                ? Icons.favorite_rounded
-                : Icons.favorite_border_rounded),
+        if (music.id.isNotEmpty && music.origin != OriginType.local) ...[
+          const SizedBox(width: 8),
+          Pressable(
+            enabled: !_savingLike,
+            child: IconButton.filledTonal(
+              tooltip: isLike ? "取消收藏" : "收藏",
+              color: isLike ? colors.primary : colors.onSurface,
+              onPressed: _savingLike ? null : () => _toggleLike(music),
+              icon: Icon(isLike
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded),
+            ),
           ),
-        ),
-        const SizedBox(width: 4),
+          const SizedBox(width: 4),
+        ],
         _moreActions(music),
       ],
     );
@@ -700,13 +717,19 @@ class PlayerCardState extends State<PlayerCard> {
     if (music == null) return const SizedBox.shrink();
     final theme = Theme.of(context);
     final safeTop = MediaQuery.paddingOf(context).top;
-    final dark = theme.brightness == Brightness.dark;
-    final tone = HSLColor.fromColor(_artTone);
-    final colors = GlassBackdropMaterial.readablePalette(ColorScheme.fromSeed(
-      seedColor: _artTone,
-      brightness: theme.brightness,
-      surface: tone.withLightness(dark ? .145 : .95).toColor(),
-    ));
+    final key = (_artTone, theme.brightness);
+    if (_paletteKey != key) {
+      final tone = HSLColor.fromColor(_artTone);
+      _palette = GlassBackdropMaterial.readablePalette(ColorScheme.fromSeed(
+        seedColor: _artTone,
+        brightness: theme.brightness,
+        surface: tone
+            .withLightness(theme.brightness == Brightness.dark ? .145 : .95)
+            .toColor(),
+      ));
+      _paletteKey = key;
+    }
+    final colors = _palette;
     return Theme(
       data: theme.copyWith(
         colorScheme: colors,

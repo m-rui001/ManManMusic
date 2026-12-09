@@ -5,9 +5,13 @@ import "package:bobomusic/origin_sdk/bili/auth.dart";
 import "package:bobomusic/origin_sdk/bili/utils.dart";
 import "package:bobomusic/origin_sdk/origin_types.dart";
 import "package:shared_preferences/shared_preferences.dart";
+import "package:sqflite/sqflite.dart";
 import "package:uuid/uuid.dart";
 
 const _uuid = Uuid();
+final _biliTrackId = RegExp(r"^(\d+_BV[0-9A-Za-z]+)(?:_\d+)?$");
+
+String _videoId(String id) => _biliTrackId.firstMatch(id)?.group(1) ?? id;
 
 /// 一个「同步过的 B 站收藏夹」记录
 class FavBinding {
@@ -164,42 +168,67 @@ class FavSyncService {
   // ===== 满满音乐读写 =====
 
   /// 满满音乐里所有歌的 mid
-  static Future<Set<String>> existingMids() async {
-    final rows = await _db.queryAll(TableName.myMusic);
-    return rows.map((e) => "${e["mid"]}").where((e) => e.isNotEmpty).toSet();
+  static Future<Set<String>> existingMids() async =>
+      _existingMids(await _db.database);
+
+  static Future<Set<String>> _existingMids(DatabaseExecutor db) async {
+    final rows = await db.query(TableName.myMusic, columns: ["mid", "origin"]);
+    return {
+      for (final row in rows)
+        if (row["mid"] case final String id when id.isNotEmpty)
+          row["origin"] == OriginType.bili.value ? _videoId(id) : id,
+    };
   }
 
-  static Future<bool> isInMyMusic(String mid) async {
-    if (mid.isEmpty) return false;
+  static Future<List<String>> _matchingMids(String mid) async {
+    if (mid.isEmpty) return [];
     final db = await _db.database;
-    final rows = await db.query(TableName.myMusic,
-        columns: ["mid"], where: "mid = ?", whereArgs: [mid], limit: 1);
-    return rows.isNotEmpty;
+    final videoId = _videoId(mid);
+    final prefix = "${videoId}_";
+    final rows = await db.query(
+      TableName.myMusic,
+      columns: ["mid"],
+      where: "mid = ? OR (origin = ? AND (mid = ? OR substr(mid, 1, ?) = ?))",
+      whereArgs: [mid, OriginType.bili.value, videoId, prefix.length, prefix],
+    );
+    return [
+      for (final row in rows)
+        if (row["mid"] case final String id
+            when id == mid || _videoId(id) == videoId)
+          id,
+    ];
   }
+
+  static Future<bool> isInMyMusic(String mid) async =>
+      (await _matchingMids(mid)).isNotEmpty;
 
   /// 加一首进满满音乐（已存在就不重复加）
-  ///
-  /// 返回 true 表示真的新加了。
   static Future<bool> addMusic(MusicItem music) async {
     if (music.id.isEmpty) return false;
-    if (await isInMyMusic(music.id)) return false;
-
-    await _db.insert(
-      TableName.myMusic,
-      musicItem2Row(
-        music: music.copyWith(
-          orderName: TableName.myMusic,
-          playId: music.playId.isEmpty ? _uuid.v4() : music.playId,
-        ),
-      ),
-    );
-    return true;
+    final db = await _db.database;
+    return db.transaction((txn) async {
+      final existing = await _existingMids(txn);
+      final id =
+          music.origin == OriginType.bili ? _videoId(music.id) : music.id;
+      if (existing.contains(id)) return false;
+      await txn.insert(
+          TableName.myMusic,
+          musicItem2Row(
+            music: music.copyWith(
+              orderName: TableName.myMusic,
+              playId: music.playId.isEmpty ? _uuid.v4() : music.playId,
+            ),
+          ));
+      return true;
+    });
   }
 
-  /// 从满满音乐里删掉一首（按 mid，精确删除）
+  /// 优先删掉当前分 P；从收藏夹导入时可能只保存了视频 ID。
   static Future<void> removeMusic(String mid) async {
-    if (mid.isEmpty) return;
-    await _db.deleteByMid(TableName.myMusic, mid);
+    final matches = await _matchingMids(mid);
+    if (matches.isEmpty) return;
+    await _db.deleteByMid(
+        TableName.myMusic, matches.contains(mid) ? mid : matches.first);
   }
 
   // ===== 导入 / 同步 =====
@@ -223,7 +252,7 @@ class FavSyncService {
 
       for (final m in batch) {
         if (m.bvid.isEmpty) continue;
-        final key = m.bvid.isNotEmpty ? m.bvid : m.aid;
+        final key = BiliId(aid: m.aid, bvid: m.bvid).decode();
         if (seen.add(key)) medias.add(m);
       }
 
@@ -243,32 +272,34 @@ class FavSyncService {
         totalHint: folder.mediaCount,
       );
 
-      final existing = await existingMids();
-      final rows = <Map<String, dynamic>>[];
-
-      for (final media in medias) {
-        final id = BiliId(aid: media.aid, bvid: media.bvid).decode();
-        if (id.isEmpty || !existing.add(id)) continue;
-
-        rows.add(
-          musicItem2Row(
-            music: MusicItem(
-              id: id,
-              cover: media.cover,
-              name: media.title,
-              duration: media.duration,
-              author: media.upper,
-              origin: OriginType.bili,
-              orderName: TableName.myMusic,
-              playId: _uuid.v4(),
+      final db = await _db.database;
+      final added = await db.transaction((txn) async {
+        final existing = await _existingMids(txn);
+        final batch = txn.batch();
+        var count = 0;
+        for (final media in medias) {
+          final id = BiliId(aid: media.aid, bvid: media.bvid).decode();
+          if (!existing.add(_videoId(id))) continue;
+          batch.insert(
+            TableName.myMusic,
+            musicItem2Row(
+              music: MusicItem(
+                id: id,
+                cover: media.cover,
+                name: media.title,
+                duration: media.duration,
+                author: media.upper,
+                origin: OriginType.bili,
+                orderName: TableName.myMusic,
+                playId: _uuid.v4(),
+              ),
             ),
-          ),
-        );
-      }
-
-      // 一次性事务写入，几百首也是秒级
-      await _db.insertAll(TableName.myMusic, rows);
-      final added = rows.length;
+          );
+          count++;
+        }
+        await batch.commit(noResult: true);
+        return count;
+      });
 
       await _upsertBinding(
         FavBinding(

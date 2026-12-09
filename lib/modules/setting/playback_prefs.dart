@@ -14,13 +14,20 @@ class PlaybackPrefs extends ChangeNotifier {
   /// 播放超过 3 秒时，「上一首」先回到本曲开头，再按一次才切上一首
   bool restartOnPrevious = true;
   bool vinylArtwork = true;
+  static const minLyricFontSize = 18.0;
+  static const maxLyricFontSize = 34.0;
+  static const defaultLyricFontSize = 26.0;
+  double lyricFontSize = defaultLyricFontSize;
   static const _vinylKey = "player_vinyl_artwork";
+  static const _lyricFontSizeKey = "player_lyric_font_size";
 
   Future<void> init() async {
     final storage = await SharedPreferences.getInstance();
     restartOnPrevious =
         storage.getBool(CacheKey.restartOnPrevious) ?? restartOnPrevious;
     vinylArtwork = storage.getBool(_vinylKey) ?? true;
+    lyricFontSize = _clampLyricFontSize(
+        storage.getDouble(_lyricFontSizeKey) ?? defaultLyricFontSize);
     notifyListeners();
   }
 
@@ -40,5 +47,17 @@ class PlaybackPrefs extends ChangeNotifier {
     notifyListeners();
     final storage = await SharedPreferences.getInstance();
     await storage.setBool(CacheKey.restartOnPrevious, value);
+  }
+
+  static double _clampLyricFontSize(double value) => value.isNaN
+      ? defaultLyricFontSize
+      : value.clamp(minLyricFontSize, maxLyricFontSize).toDouble();
+
+  Future<void> setLyricFontSize(double value) async {
+    final size = _clampLyricFontSize(value);
+    lyricFontSize = size;
+    notifyListeners();
+    final storage = await SharedPreferences.getInstance();
+    await storage.setDouble(_lyricFontSizeKey, size);
   }
 }

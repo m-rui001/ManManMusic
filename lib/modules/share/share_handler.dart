@@ -1,5 +1,6 @@
 import "package:bobomusic/modules/party/party_page.dart";
 import "package:bobomusic/modules/player/model.dart";
+import "package:bobomusic/modules/player/source.dart";
 import "package:bobomusic/modules/share/share_payload.dart";
 import "package:bobomusic/origin_sdk/bili/utils.dart";
 import "package:bobomusic/origin_sdk/origin_types.dart";
@@ -14,26 +15,47 @@ class IncomingShare {
   static const MethodChannel _channel = MethodChannel("manman/share");
 
   /// 注册回调
-  static void listen(void Function(String text) onText) {
+  static void listen(Future<void> Function(String text) onText) {
     _channel.setMethodCallHandler((call) async {
-      if (call.method == "onSharedText") {
-        final text = call.arguments;
-        if (text is String && text.isNotEmpty) onText(text);
+      final text = call.arguments;
+      if (call.method == "onSharedText" && text is String && text.isNotEmpty) {
+        await onText(text);
       }
       return null;
     });
-
-    // 冷启动时取一次
-    _channel.invokeMethod<String>("getInitialSharedText").then((text) {
-      if (text != null && text.isNotEmpty) onText(text);
-    }).catchError((_) => null);
+    _deliverInitialShare(onText);
   }
+
+  static Future<void> _deliverInitialShare(
+    Future<void> Function(String text) onText,
+  ) async {
+    final String? text;
+    try {
+      text = await _channel.invokeMethod<String>("getInitialSharedText");
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+    if (text != null && text.isNotEmpty) await onText(text);
+  }
+
+  static void stopListening() => _channel.setMethodCallHandler(null);
 }
 
 /// 解析并播放一个 B 站分享链接 / 文本
 ///
 /// 支持：完整视频链接、b23.tv 短链、微信/QQ 分享出来的一整段文字。
 Future<void> openBiliShareText(BuildContext context, String text) async {
+  if (!context.mounted) return;
+  try {
+    await _openBiliShareText(context, text);
+  } catch (_) {
+    if (context.mounted) BotToast.showText(text: "无法打开分享，请稍后重试");
+  }
+}
+
+Future<void> _openBiliShareText(BuildContext context, String text) async {
   final info = await parseBiliShareText(text);
 
   if (!context.mounted) return;
@@ -68,7 +90,8 @@ Future<void> openBiliShareText(BuildContext context, String text) async {
         id: BiliId(aid: detail.aid, bvid: detail.bvid, cid: p.cid).decode(),
         cover: detail.coverFor(p.cid),
         name: title,
-        collectionName: detail.pages.length > 1 ? detail.title : detail.seasonTitle,
+        collectionName:
+            detail.pages.length > 1 ? detail.title : detail.seasonTitle,
         duration: p.duration,
         author: detail.author,
         origin: OriginType.bili,
@@ -135,8 +158,8 @@ Future<void> openBiliShareText(BuildContext context, String text) async {
                 itemCount: musics.length,
                 itemBuilder: (c, i) {
                   final m = musics[i];
-                  final isTarget =
-                      targetPage.cid.isNotEmpty && m.id.endsWith(targetPage.cid);
+                  final isTarget = targetPage.cid.isNotEmpty &&
+                      m.id.endsWith(targetPage.cid);
                   return ListTile(
                     dense: true,
                     leading: Text(
@@ -155,7 +178,8 @@ Future<void> openBiliShareText(BuildContext context, String text) async {
                     ),
                     trailing: Text(
                       _durationText(m.duration),
-                      style: TextStyle(fontSize: 10, color: colors.onSurfaceVariant),
+                      style: TextStyle(
+                          fontSize: 10, color: colors.onSurfaceVariant),
                     ),
                     onTap: () => Navigator.of(c).pop(m),
                   );
@@ -181,9 +205,8 @@ String _durationText(int seconds) {
 
 /// 从剪贴板读取一条分享内容并解析
 Future<void> openFromClipboard(BuildContext context) async {
-  final data = await Clipboard.getData(Clipboard.kTextPlain);
-  final text = data?.text ?? "";
-
+  final text = await _readClipboard();
+  if (!context.mounted || text == null) return;
   if (text.isEmpty) {
     BotToast.showText(text: "剪贴板是空的");
     return;
@@ -205,30 +228,27 @@ Future<void> openFromClipboard(BuildContext context) async {
   await openBiliShareText(context, text);
 }
 
-/// 记录上次自动处理的剪贴板内容，避免重复处理
-String _lastAutoClipboard = "";
-DateTime? _lastAutoClipboardTime;
-
-/// 冷启动时自动检查剪贴板并处理分享内容
-///
-/// 命中满满音乐分享或 B 站链接则直接处理，否则静默返回（不弹提示）。
-Future<void> autoCheckClipboard(BuildContext context) async {
-  String text = "";
-
+Future<String?> _readClipboard() async {
   try {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
-    text = (data?.text ?? "").trim();
-  } catch (_) {
-    return;
+    return data?.text?.trim() ?? "";
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
   }
+}
 
-  if (text.isEmpty) return;
-
-  // 同一内容 30 秒内不重复处理
-  final now = DateTime.now();
-  if (text == _lastAutoClipboard &&
-      _lastAutoClipboardTime != null &&
-      now.difference(_lastAutoClipboardTime!).inSeconds < 30) {
+/// 冷启动时自动检查剪贴板并处理分享内容
+Future<void> autoCheckClipboard(
+  BuildContext context, {
+  bool Function()? canHandle,
+}) async {
+  final text = await _readClipboard();
+  if (text == null ||
+      text.isEmpty ||
+      !context.mounted ||
+      (canHandle != null && !canHandle())) {
     return;
   }
 
@@ -238,8 +258,6 @@ Future<void> autoCheckClipboard(BuildContext context) async {
   // 都不是就静默返回
   if (manman == null && !isBili) return;
 
-  _lastAutoClipboard = text;
-  _lastAutoClipboardTime = now;
   // 冷启动已经处理过这条，回前台别再提示
   ClipboardShareWatcher.markHandled(text);
 
@@ -258,9 +276,20 @@ Future<void> handleSharePayload(
   BuildContext context,
   SharePayload payload,
 ) async {
+  if (!context.mounted) return;
+  try {
+    await _handleSharePayload(context, payload);
+  } catch (_) {
+    if (context.mounted) BotToast.showText(text: "无法打开分享，请稍后重试");
+  }
+}
+
+Future<void> _handleSharePayload(
+    BuildContext context, SharePayload payload) async {
   final player = Provider.of<PlayerModel>(context, listen: false);
 
   if (payload.type == SharePayloadType.party) {
+    if (payload.roomId.trim().isEmpty) return;
     final shouldJoin = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -308,13 +337,25 @@ Future<void> handleSharePayload(
     return;
   }
 
-  await player.play(music: music);
-  if (payload.position > 0) {
-    await Future.delayed(const Duration(milliseconds: 500));
-    await player.seek(Duration(milliseconds: payload.position));
+  final current = player.current;
+  final alreadyPlaying = player.isPlaying &&
+      current != null &&
+      playbackSourceKey(current) == playbackSourceKey(music);
+  if (!alreadyPlaying) await player.play(music: music);
+  if (!context.mounted ||
+      player.isLoading ||
+      !identical(player.current, alreadyPlaying ? current : music)) {
+    return;
   }
 
-  BotToast.showText(text: "正在播放：${music.name}");
+  // play completes after the selected audio source has been loaded.
+  if (payload.position > 0) {
+    final position = Duration(milliseconds: payload.position);
+    final duration = player.duration;
+    await player
+        .seek(duration != null && position > duration ? duration : position);
+  }
+  if (context.mounted) BotToast.showText(text: "正在播放：${music.name}");
 }
 
 /// 回到前台时检查剪贴板
@@ -335,15 +376,8 @@ class ClipboardShareWatcher {
     }
     _lastAt = now;
 
-    String text = "";
-    try {
-      final data = await Clipboard.getData(Clipboard.kTextPlain);
-      text = (data?.text ?? "").trim();
-    } catch (_) {
-      return null;
-    }
-
-    if (text.isEmpty) return null;
+    final text = await _readClipboard();
+    if (text == null || text.isEmpty) return null;
     if (text == _last) return null;
 
     _last = text;
@@ -360,4 +394,3 @@ class ClipboardShareWatcher {
     _lastAt = DateTime.now();
   }
 }
-

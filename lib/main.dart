@@ -1,5 +1,6 @@
 import "dart:async";
 import "dart:io";
+import "dart:ui";
 
 import "package:app_links/app_links.dart";
 import "package:audio_service/audio_service.dart";
@@ -40,11 +41,18 @@ final DBOrder db = DBOrder();
 final _playerHandler = AudioPlayerHandler();
 
 void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = FlutterError.presentError;
+  PlatformDispatcher.instance.onError = (error, stack) {
+    FlutterError.reportError(
+        FlutterErrorDetails(exception: error, stack: stack));
+    return true;
+  };
+
   if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
     await initWindowManage();
   }
 
-  WidgetsFlutterBinding.ensureInitialized();
   await loadAppInfo();
   JustAudioMediaKit.ensureInitialized(
     iOS: false,
@@ -113,7 +121,11 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
   late ThemeData _lightTheme;
   late ThemeData _darkTheme;
   StreamSubscription<ThemeColorChanged>? _themeColorSubscription;
-  bool _checkingForUpdate = false;
+  bool _startupClipboardPending = true;
+  bool _startupClipboardReady = false;
+  String? _lastExternalShare;
+  DateTime? _externalShareAt;
+  Timer? _startupClipboardTimer;
   ReleaseInfo? _pendingUpdate;
 
   /// 回前台时提示剪贴板链接要用，不能拿 MaterialApp 外面的 context
@@ -149,25 +161,24 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
     // 打开 App 自动上线一起听（设置里可关）
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      PartySession.instance.autoOnlineIfEnabled();
+      if (!mounted) return;
+      unawaited(PartySession.instance.autoOnlineIfEnabled());
       unawaited(_checkForUpdate());
+      if (Platform.isAndroid) {
+        unawaited(Permissions.requestNotificationPermission());
+      }
+      // 等首页的首次登录引导显示后再读取剪贴板。
+      _startupClipboardTimer = Timer(const Duration(milliseconds: 1500), () {
+        _startupClipboardReady = true;
+        _checkStartupClipboard();
+      });
     });
 
     _initDeepLinks();
-    IncomingShare.listen((text) => _onSharedText(text));
+    IncomingShare.listen(_onSharedText);
 
     _themeColorSubscription = eventBus.on<ThemeColorChanged>().listen((event) {
       setState(() => _setAccent(event.newColor));
-    });
-
-    Permissions.requestNotificationPermission();
-
-    // 冷启动延时读取剪贴板，自动识别分享链接（避开首页登录弹窗）
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future.delayed(const Duration(milliseconds: 1500), () {
-        if (!mounted) return;
-        autoCheckClipboard(context);
-      });
     });
   }
 
@@ -182,81 +193,115 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void _initDeepLinks() {
     final appLinks = AppLinks();
     _linkSub = appLinks.uriLinkStream.listen(_onUri);
+    unawaited(_readInitialLink(appLinks));
+  }
 
-    // 冷启动时可能已有链接
-    appLinks.getInitialLink().then((uri) {
-      if (uri != null) _onUri(uri);
-    });
+  Future<void> _readInitialLink(AppLinks appLinks) async {
+    final Uri? uri;
+    try {
+      uri = await appLinks.getInitialLink();
+    } on PlatformException {
+      return;
+    }
+    if (uri != null) await _onUri(uri);
   }
 
   /// 其它 App 分享过来的文本
-  Future<void> _onSharedText(String text) async {
+  Future<void> _onSharedText(String text, {bool showUnknown = true}) async {
     if (!mounted) return;
     final payload = parseManmanShareText(text);
+    final biliUrl = extractBiliUrl(text);
+    final link = payload == null ? biliUrl : buildManmanLink(payload);
+    if (link == null) {
+      if (showUnknown && _navKey.currentContext != null) {
+        BotToast.showText(text: "没有识别到可播放的内容");
+      }
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastExternalShare == link &&
+        _externalShareAt != null &&
+        now.difference(_externalShareAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastExternalShare = link;
+    _externalShareAt = now;
+    _startupClipboardPending = false;
+    ClipboardShareWatcher.markHandled(text);
+
+    if (_navKey.currentContext == null) {
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    final shareContext = _navKey.currentContext;
+    if (shareContext == null || !shareContext.mounted) return;
     if (payload != null) {
-      await handleSharePayload(context, payload);
-      return;
+      await handleSharePayload(shareContext, payload);
+    } else {
+      await openBiliShareText(shareContext, text);
     }
-    if (extractBiliUrl(text) != null) {
-      await openBiliShareText(context, text);
-      return;
-    }
-    BotToast.showText(text: "没有识别到可播放的内容");
   }
 
-  Future<void> _onUri(Uri uri) async {
-    if (!mounted) return;
-
-    // 满满音乐分享
-    final payload = parseManmanUri(uri);
-    if (payload != null) {
-      await handleSharePayload(context, payload);
-      return;
-    }
-
-    // B 站链接
-    final text = uri.toString();
-    if (extractBiliUrl(text) != null) {
-      await openBiliShareText(context, text);
-    }
-  }
+  Future<void> _onUri(Uri uri) =>
+      _onSharedText(uri.toString(), showUnknown: false);
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     unawaited(PartyService.instance.recoverAfterResume());
-    _checkClipboardOnResume();
-    unawaited(_checkForUpdate());
+    if (_startupClipboardPending) {
+      _checkStartupClipboard();
+    } else {
+      unawaited(_checkClipboardOnResume());
+    }
+    _showPendingUpdate();
+  }
+
+  void _checkStartupClipboard() {
+    final shareContext = _navKey.currentContext;
+    if (!_startupClipboardPending ||
+        !_startupClipboardReady ||
+        shareContext == null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _startupClipboardPending = false;
+    unawaited(autoCheckClipboard(
+      shareContext,
+      canHandle: () =>
+          mounted &&
+          _lastExternalShare == null &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+    ));
   }
 
   Future<void> _checkForUpdate() async {
-    if (!mounted || !Platform.isAndroid || _checkingForUpdate) return;
-    _checkingForUpdate = true;
-    try {
-      _pendingUpdate ??= await checkForAutomaticUpdate();
-      final release = _pendingUpdate;
-      final messenger = _messengerKey.currentState;
-      if (release == null ||
-          !mounted ||
-          messenger == null ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-        return;
-      }
-      _pendingUpdate = null;
-      messenger.showSnackBar(SnackBar(
-        content: Text("满满音乐 v${release.latestVersion} 已发布"),
-        duration: const Duration(seconds: 8),
-        action: SnackBarAction(
-          label: "查看",
-          onPressed: () {
-            final context = _navKey.currentContext;
-            if (context != null) unawaited(showAppUpdate(context, release));
-          },
-        ),
-      ));
-    } finally {
-      _checkingForUpdate = false;
+    if (!Platform.isAndroid) return;
+    _pendingUpdate = await checkForAutomaticUpdate();
+    _showPendingUpdate();
+  }
+
+  void _showPendingUpdate() {
+    final release = _pendingUpdate;
+    final messenger = _messengerKey.currentState;
+    if (release == null ||
+        !mounted ||
+        messenger == null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
     }
+    _pendingUpdate = null;
+    messenger.showSnackBar(SnackBar(
+      content: Text("满满音乐 v${release.latestVersion} 已发布"),
+      duration: const Duration(seconds: 8),
+      action: SnackBarAction(
+        label: "查看",
+        onPressed: () {
+          final context = _navKey.currentContext;
+          if (context != null) unawaited(showAppUpdate(context, release));
+        },
+      ),
+    ));
   }
 
   /// 从后台回到前台：剪贴板里有新的分享链接就提示一下，不自动播放
@@ -274,7 +319,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     final messenger = _messengerKey.currentState;
     if (messenger == null) return;
 
-    final isParty = parseManmanShareText(text) != null;
+    final isParty = parseManmanShareText(text)?.type == SharePayloadType.party;
 
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
@@ -288,14 +333,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
         action: SnackBarAction(
           label: "打开",
           onPressed: () {
-            final ctx = _navKey.currentContext;
-            if (ctx == null) return;
-            final payload = parseManmanShareText(text);
-            if (payload != null) {
-              handleSharePayload(ctx, payload);
-            } else {
-              openBiliShareText(ctx, text);
-            }
+            unawaited(_onSharedText(text));
           },
         ),
       ),
@@ -307,6 +345,8 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _themeColorSubscription?.cancel();
     _linkSub?.cancel();
+    _startupClipboardTimer?.cancel();
+    IncomingShare.stopListening();
     super.dispose();
   }
 

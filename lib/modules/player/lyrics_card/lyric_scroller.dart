@@ -5,6 +5,7 @@ import "package:bobomusic/components/sheet/bottom_sheet.dart";
 import "package:bobomusic/modules/player/model.dart";
 import "package:bobomusic/modules/player/utils.dart";
 import "package:bobomusic/modules/party/party_control.dart";
+import "package:bobomusic/modules/setting/playback_prefs.dart";
 import "package:bobomusic/origin_sdk/origin_types.dart";
 import "package:bobomusic/origin_sdk/service.dart";
 import "package:bobomusic/utils/clear_html_tags.dart";
@@ -358,7 +359,7 @@ class _SentenceListState extends State<_SentenceList> {
     super.dispose();
   }
 
-  Widget _row(int index) {
+  Widget _row(int index, double fontSize) {
     final colors = Theme.of(context).colorScheme;
     final selected = widget.highlighted && index == widget.active;
     return Semantics(
@@ -377,7 +378,7 @@ class _SentenceListState extends State<_SentenceList> {
           child: Text(
             widget.lines[index]["text"].toString().trim(),
             style: TextStyle(
-              fontSize: 26,
+              fontSize: fontSize,
               height: 1.32,
               fontWeight: FontWeight.w700,
               color: selected
@@ -395,22 +396,29 @@ class _SentenceListState extends State<_SentenceList> {
     final center = ValueKey(anchor);
     return NotificationListener<ScrollNotification>(
       onNotification: _onScroll,
-      child: CustomScrollView(
-        key: ValueKey(viewportGeneration),
-        controller: scroll,
-        primary: false,
-        anchor: .24,
-        center: center,
-        slivers: [
-          SliverList.builder(
-              itemCount: anchor, itemBuilder: (_, i) => _row(anchor - 1 - i)),
-          SliverList.builder(
-              key: center,
-              itemCount: widget.lines.length - anchor,
-              itemBuilder: (_, i) => _row(anchor + i)),
-          const SliverFillRemaining(
-              hasScrollBody: false, child: SizedBox.shrink()),
-        ],
+      child: ListenableBuilder(
+        listenable: PlaybackPrefs.instance,
+        builder: (context, _) {
+          final fontSize = PlaybackPrefs.instance.lyricFontSize;
+          return CustomScrollView(
+            key: ValueKey(viewportGeneration),
+            controller: scroll,
+            primary: false,
+            anchor: .24,
+            center: center,
+            slivers: [
+              SliverList.builder(
+                  itemCount: anchor,
+                  itemBuilder: (_, i) => _row(anchor - 1 - i, fontSize)),
+              SliverList.builder(
+                  key: center,
+                  itemCount: widget.lines.length - anchor,
+                  itemBuilder: (_, i) => _row(anchor + i, fontSize)),
+              const SliverFillRemaining(
+                  hasScrollBody: false, child: SizedBox.shrink()),
+            ],
+          );
+        },
       ),
     );
   }
